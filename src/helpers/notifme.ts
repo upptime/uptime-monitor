@@ -4,6 +4,9 @@ import NotifmeSdk, { EmailProvider, SlackProvider, SmsProvider } from "notifme-s
 import { replaceEnvironmentVariables } from "./environment";
 import { getSecret } from "./secrets";
 
+// Providers are called in sequence; without a timeout one stalled endpoint blocks the rest of the run.
+export const NOTIFICATION_TIMEOUT = 30000;
+
 type NotifmeChannel = "email" | "sms" | "slack";
 
 const notifmeChannelLabels: Record<NotifmeChannel, string> = {
@@ -310,7 +313,7 @@ export const sendNotification = async (message: string) => {
     try {
       await axios.post(getSecret("NOTIFICATION_DISCORD_WEBHOOK_URL") as string, {
         content: message,
-      });
+      }, { timeout: NOTIFICATION_TIMEOUT });
       console.log("Success Discord");
     } catch (error) {
       logNotificationError("Discord", error);
@@ -322,7 +325,7 @@ export const sendNotification = async (message: string) => {
     try {
       await axios.post(getSecret("NOTIFICATION_GOOGLE_CHAT_WEBHOOK_URL") as string, {
         text: message,
-      });
+      }, { timeout: NOTIFICATION_TIMEOUT });
       console.log("Success Google Chat");
     } catch (error) {
       logNotificationError("Google Chat", error);
@@ -337,6 +340,7 @@ export const sendNotification = async (message: string) => {
     console.log("Sending Zulip");
     try {
       await axios.request({
+        timeout: NOTIFICATION_TIMEOUT,
         method: "post",
         url: getSecret("NOTIFICATION_ZULIP_MESSAGE_URL") as string,
         auth: {
@@ -372,7 +376,7 @@ export const sendNotification = async (message: string) => {
         visibility: visibility,
         status: message,
       },
-      { 
+      { timeout: NOTIFICATION_TIMEOUT,
         headers: {
           "Authorization": `Bearer ${getSecret("NOTIFICATION_MASTODON_API_KEY")}`
         }
@@ -390,8 +394,7 @@ export const sendNotification = async (message: string) => {
           i: getSecret("NOTIFICATION_MISSKEY_API_KEY") as string,
           userId: getSecret("NOTIFICATION_MISSKEY_CHAT_USER_ID"),
           text: message,
-        }
-      );
+        }, { timeout: NOTIFICATION_TIMEOUT });
     }
     if (getSecret("NOTIFICATION_MISSKEY_NOTE")) {
       type MisskeyNoteVisibility = "public" | "home" | "followers" | "specified";
@@ -414,8 +417,7 @@ export const sendNotification = async (message: string) => {
           visibility: visibility,
           visibleUserIds: visibleUserIds,
           text: message,
-        }
-      );
+        }, { timeout: NOTIFICATION_TIMEOUT });
     }
     console.log("Success Misskey");
   }
@@ -431,8 +433,7 @@ export const sendNotification = async (message: string) => {
             disable_web_page_preview: true,
             chat_id: chatId.trim(),
             text: formatTelegramHtmlMessage(message),
-          }
-        );
+          }, { timeout: NOTIFICATION_TIMEOUT });
       }
       console.log("Success Telegram");
     } catch (error) {
@@ -458,8 +459,7 @@ export const sendNotification = async (message: string) => {
               }
             ]
           }
-        }
-      );
+        }, { timeout: NOTIFICATION_TIMEOUT });
       console.log("Success Lark");
     } catch (error) {
       logNotificationError("Lark", error);
@@ -471,8 +471,7 @@ export const sendNotification = async (message: string) => {
     try {
       await axios.post(
         `${getSecret("NOTIFICATION_TEAMS_WEBHOOK_URL")}`,
-        createTeamsAdaptiveCardPayload(message)
-      );
+        createTeamsAdaptiveCardPayload(message), { timeout: NOTIFICATION_TIMEOUT });
       console.log("Success Microsoft Teams");
     } catch (error) {
       logNotificationError("Microsoft Teams", error);
@@ -487,7 +486,7 @@ export const sendNotification = async (message: string) => {
           message: JSON.stringify(message),
       }
       },
-      {
+      { timeout: NOTIFICATION_TIMEOUT,
         headers: {
           "Content-Type": "application/json",
         },
@@ -505,7 +504,7 @@ export const sendNotification = async (message: string) => {
         message: message,
         title: (getSecret("NOTIFICATION_GOTIFY_TITLE") || "Upptime"),
         priority: (getSecret("NOTIFICATION_GOTIFY_PRIORITY") || 5),
-      });
+      }, { timeout: NOTIFICATION_TIMEOUT });
       console.log("Success Gotify");
     } catch (error) {
       logNotificationError("Gotify", error);
