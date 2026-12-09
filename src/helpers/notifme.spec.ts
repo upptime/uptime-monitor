@@ -288,6 +288,19 @@ describe("Taskade notifications", () => {
     expect(body.tasks[0].content).toHaveLength(2000);
   });
 
+  it("does not split an emoji at the 2,000 character limit", async () => {
+    const { axios, sendNotification } = loadNotifme({
+      NOTIFICATION_TASKADE: "true",
+      NOTIFICATION_TASKADE_TOKEN: "taskade-token",
+      NOTIFICATION_TASKADE_PROJECT_ID: "abc123XYZ",
+    });
+
+    await sendNotification("x".repeat(1999) + "🟥");
+
+    const body = axios.post.mock.calls[0][1] as { tasks: { content: string }[] };
+    expect(body.tasks[0].content).toBe("x".repeat(1999));
+  });
+
   it("does not send without a token and a project ID", async () => {
     const { axios, sendNotification } = loadNotifme({
       NOTIFICATION_TASKADE: "true",

@@ -519,6 +519,9 @@ export const sendNotification = async (message: string) => {
   ) {
     console.log("Sending Taskade");
     try {
+      // The Taskade API accepts at most 2,000 characters for each task. Drop a trailing
+      // high surrogate so that the cut does not split an emoji.
+      const content = message.slice(0, 2000).replace(/[\uD800-\uDBFF]$/, "");
       await axios.post(
         `https://www.taskade.com/api/v1/projects/${encodeURIComponent(
           getSecret("NOTIFICATION_TASKADE_PROJECT_ID") as string
@@ -527,8 +530,7 @@ export const sendNotification = async (message: string) => {
           tasks: [
             {
               contentType: "text/markdown",
-              // The Taskade API accepts at most 2,000 characters for each task
-              content: message.slice(0, 2000),
+              content,
               placement: "afterbegin",
             },
           ],
