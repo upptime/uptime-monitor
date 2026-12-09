@@ -407,6 +407,80 @@ describe("update globalping handling", () => {
     );
   });
 
+  describe("unfinished Globalping results", () => {
+    const historyFile = () => join(testCwd, "history", "blocked-by-globalping.yml");
+
+    const failedResult = (failureSource?: "target" | "resolver" | "internal") => ({
+      ok: true,
+      data: {
+        results: [{ result: { status: "failed", rawOutput: "The test failed.", failureSource } }],
+      },
+    });
+
+    const offlineResult = {
+      ok: true,
+      data: { results: [{ result: { status: "offline", rawOutput: "Probe disconnected." } }] },
+    };
+
+    beforeEach(() => {
+      mockCreateMeasurement.mockResolvedValue({
+        ok: true,
+        data: { id: "measurement-id" },
+      });
+    });
+
+    it.each([
+      { check: "http", source: "an internal", measurement: failedResult("internal") },
+      { check: "http", source: "a resolver", measurement: failedResult("resolver") },
+      { check: "http", source: "an offline", measurement: offlineResult },
+      { check: "tcp-ping", source: "an internal", measurement: failedResult("internal") },
+    ])(
+      "skips a $check site when every attempt returns $source result",
+      async ({ check, measurement }) => {
+        (getConfig as jest.Mock).mockResolvedValue({
+          owner: "owner",
+          repo: "repo",
+          sites: [
+            {
+              name: "Blocked by Globalping",
+              url: "https://blocked.example",
+              type: "globalping",
+              check,
+            },
+          ],
+          assignees: [],
+          workflowSchedule: {},
+        });
+        mockAwaitMeasurement.mockResolvedValue(measurement);
+
+        await update(true);
+
+        expect(mockAwaitMeasurement).toHaveBeenCalledTimes(3);
+        expect(existsSync(historyFile())).toBe(false);
+        expect(commit).not.toHaveBeenCalled();
+        expect(issueApi.create).not.toHaveBeenCalled();
+      },
+      20000
+    );
+
+    it.each([
+      { source: "a target", measurement: failedResult("target") },
+      { source: "an unattributed", measurement: failedResult() },
+    ])(
+      "records downtime when every attempt returns $source failure",
+      async ({ measurement }) => {
+        mockAwaitMeasurement.mockResolvedValue(measurement);
+
+        await update(true);
+
+        expect(mockAwaitMeasurement).toHaveBeenCalledTimes(3);
+        expect(readFileSync(historyFile(), "utf8")).toContain("status: down");
+        expect(issueApi.create).toHaveBeenCalledTimes(1);
+      },
+      20000
+    );
+  });
+
   it("omits ipVersion when a Globalping ping target is an IP address", async () => {
     (getConfig as jest.Mock).mockResolvedValue({
       owner: "owner",
