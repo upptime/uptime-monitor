@@ -2694,6 +2694,7 @@ const slug_1 = __nccwpck_require__(22414);
 const ssl_date_checker_1 = __nccwpck_require__(6177);
 const summary_1 = __nccwpck_require__(84676);
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const describeSiteTestResult = (test) => test ? `appears ${test.status} (HTTP ${test.result.httpCode})` : "check was inconclusive";
 /**
  * Get a human-readable time difference between from now
  * @param startTime - Starting time
@@ -2802,6 +2803,20 @@ function getStatusFromCertificateExpiresAt(expiresAt) {
         return "up";
     }
     return "down";
+}
+/**
+ * Get the result of a Globalping test that did not finish
+ * Returns `null` when the test says nothing about the site: the probe was offline,
+ * or the probe itself or its DNS resolver failed. A failure without a source counts as down.
+ */
+function getUnfinishedGlobalpingTestResult(result) {
+    const failureSource = result.status === "failed" ? result.failureSource : undefined;
+    if (result.status === "offline" || failureSource === "internal" || failureSource === "resolver") {
+        console.log("Ignoring inconclusive Globalping result:", failureSource ? `${failureSource} failure` : "probe offline");
+        return null;
+    }
+    console.log("Globalping measurement failed:", failureSource ? `${failureSource} failure` : "failure without a source");
+    return { result: { httpCode: 0 }, responseTime: "0", status: "down" };
 }
 const stringifyGlobalpingErrorData = (data) => {
     if (typeof data === "string")
@@ -2913,6 +2928,7 @@ const update = async (shouldCommit = false) => {
         console.log("Current status", slug, currentStatus, startTime);
         /**
          * Check whether the site is online
+         * Returns `null` when the check was inconclusive and says nothing about the site
          */
         const performTestOnce = async () => {
             // globalping
@@ -2965,8 +2981,7 @@ const update = async (shouldCommit = false) => {
                         if (measurement.ok) {
                             const result = measurement.data.results[0].result;
                             if (result.status === "failed" || result.status === "offline") {
-                                console.log("Globalping ping measurement failed:", result.status);
-                                return { result: { httpCode: 0 }, responseTime: "0", status: "down" };
+                                return getUnfinishedGlobalpingTestResult(result);
                             }
                             const finishedResult = result;
                             const responseTime = finishedResult.stats.avg || 0;
@@ -3024,8 +3039,7 @@ const update = async (shouldCommit = false) => {
                         if (measurement.ok) {
                             const result = measurement.data.results[0].result;
                             if (result.status === "failed" || result.status === "offline") {
-                                console.log("Globalping HTTP measurement failed:", result.status);
-                                return { result: { httpCode: 0 }, responseTime: "0", status: "down" };
+                                return getUnfinishedGlobalpingTestResult(result);
                             }
                             const finishedResult = result;
                             if (site.check === "ssl") {
@@ -3248,45 +3262,43 @@ const update = async (shouldCommit = false) => {
                 return { result, responseTime: responseTime.toFixed(0), status };
             }
         };
-        let { result, responseTime, status } = await performTestOnce();
+        let test = await performTestOnce();
         /**
-         * If the site is down or degraded, we perform the test 2 more times
-         * to make sure that it's not a false alarm. Each retry waits
-         * progressively longer to allow transient issues to resolve.
+         * If the site is down or degraded, or the check was inconclusive, we perform
+         * the test 2 more times to make sure that it's not a false alarm. Each retry
+         * waits progressively longer to allow transient issues to resolve.
+         * An inconclusive retry keeps the previous result.
          *
          * Bug fix: previously `wait()` was called without `await`, so the
          * delays were never actually applied and retries fired immediately.
          * See: https://github.com/upptime/upptime/issues/171
          */
-        if (status === "down" || status === "degraded") {
-            console.log(`Site ${site.name} appears ${status} (HTTP ${result.httpCode}), retrying after 2s...`);
+        if (test?.status !== "up") {
+            console.log(`Site ${site.name} ${describeSiteTestResult(test)}, retrying after 2s...`);
             await wait(2000);
             const secondTry = await performTestOnce();
-            if (secondTry.status === "up") {
-                console.log(`Site ${site.name} recovered on second attempt`);
-                result = secondTry.result;
-                responseTime = secondTry.responseTime;
-                status = secondTry.status;
+            test = secondTry ?? test;
+            if (test?.status === "up") {
+                console.log(`Site ${site.name} is up on second attempt`);
             }
             else {
-                console.log(`Site ${site.name} still ${secondTry.status} on second attempt (HTTP ${secondTry.result.httpCode}), retrying after 10s...`);
+                console.log(`Site ${site.name} ${describeSiteTestResult(secondTry)} on second attempt, retrying after 10s...`);
                 await wait(10000);
                 const thirdTry = await performTestOnce();
-                if (thirdTry.status === "up") {
-                    console.log(`Site ${site.name} recovered on third attempt`);
-                    result = thirdTry.result;
-                    responseTime = thirdTry.responseTime;
-                    status = thirdTry.status;
+                test = thirdTry ?? test;
+                if (test?.status === "up") {
+                    console.log(`Site ${site.name} is up on third attempt`);
                 }
                 else {
-                    console.log(`Site ${site.name} confirmed ${thirdTry.status} after 3 attempts (HTTP ${thirdTry.result.httpCode})`);
-                    // Use the last attempt's result as it's the most recent
-                    result = thirdTry.result;
-                    responseTime = thirdTry.responseTime;
-                    status = thirdTry.status;
+                    console.log(`Site ${site.name} ${describeSiteTestResult(thirdTry)} on third attempt`);
                 }
             }
         }
+        if (!test) {
+            console.log(`Skipping ${site.name}, no conclusive result after 3 attempts`);
+            continue;
+        }
+        const { result, responseTime, status } = test;
         try {
             if (shouldCommit || currentStatus !== status) {
                 await (0, fs_extra_1.writeFile)((0, path_1.join)(".", "history", `${slug}.yml`), `url: ${site.url}
@@ -390086,37 +390098,832 @@ module.exports = axios;
 
 Object.defineProperty(exports, "__esModule", ({ value: true }));
 
-var A=async(t,r)=>{let e=typeof r=="function"?await r(t):r;if(e)return t.scheme==="bearer"?`Bearer ${e}`:t.scheme==="basic"?`Basic ${btoa(e)}`:e},R={bodySerializer:t=>JSON.stringify(t,(r,e)=>typeof e=="bigint"?e.toString():e)},U=t=>{switch(t){case "label":return ".";case "matrix":return ";";case "simple":return ",";default:return "&"}},_=t=>{switch(t){case "form":return ",";case "pipeDelimited":return "|";case "spaceDelimited":return "%20";default:return ","}},D=t=>{switch(t){case "label":return ".";case "matrix":return ";";case "simple":return ",";default:return "&"}},O=({allowReserved:t,explode:r,name:e,style:a,value:i})=>{if(!r){let s=(t?i:i.map(l=>encodeURIComponent(l))).join(_(a));switch(a){case "label":return `.${s}`;case "matrix":return `;${e}=${s}`;case "simple":return s;default:return `${e}=${s}`}}let o=U(a),n=i.map(s=>a==="label"||a==="simple"?t?s:encodeURIComponent(s):y({allowReserved:t,name:e,value:s})).join(o);return a==="label"||a==="matrix"?o+n:n},y=({allowReserved:t,name:r,value:e})=>{if(e==null)return "";if(typeof e=="object")throw new Error("Deeply-nested arrays/objects aren\u2019t supported. Provide your own `querySerializer()` to handle these.");return `${r}=${t?e:encodeURIComponent(e)}`},q=({allowReserved:t,explode:r,name:e,style:a,value:i})=>{if(i instanceof Date)return `${e}=${i.toISOString()}`;if(a!=="deepObject"&&!r){let s=[];Object.entries(i).forEach(([f,u])=>{s=[...s,f,t?u:encodeURIComponent(u)];});let l=s.join(",");switch(a){case "form":return `${e}=${l}`;case "label":return `.${l}`;case "matrix":return `;${e}=${l}`;default:return l}}let o=D(a),n=Object.entries(i).map(([s,l])=>y({allowReserved:t,name:a==="deepObject"?`${e}[${s}]`:s,value:l})).join(o);return a==="label"||a==="matrix"?o+n:n};var H=/\{[^{}]+\}/g,B=({path:t,url:r})=>{let e=r,a=r.match(H);if(a)for(let i of a){let o=false,n=i.substring(1,i.length-1),s="simple";n.endsWith("*")&&(o=true,n=n.substring(0,n.length-1)),n.startsWith(".")?(n=n.substring(1),s="label"):n.startsWith(";")&&(n=n.substring(1),s="matrix");let l=t[n];if(l==null)continue;if(Array.isArray(l)){e=e.replace(i,O({explode:o,name:n,style:s,value:l}));continue}if(typeof l=="object"){e=e.replace(i,q({explode:o,name:n,style:s,value:l}));continue}if(s==="matrix"){e=e.replace(i,`;${y({name:n,value:l})}`);continue}let f=encodeURIComponent(s==="label"?`.${l}`:l);e=e.replace(i,f);}return e},E=({allowReserved:t,array:r,object:e}={})=>i=>{let o=[];if(i&&typeof i=="object")for(let n in i){let s=i[n];if(s!=null){if(Array.isArray(s)){o=[...o,O({allowReserved:t,explode:true,name:n,style:"form",value:s,...r})];continue}if(typeof s=="object"){o=[...o,q({allowReserved:t,explode:true,name:n,style:"deepObject",value:s,...e})];continue}o=[...o,y({allowReserved:t,name:n,value:s})];}}return o.join("&")},P=t=>{if(!t)return "stream";let r=t.split(";")[0]?.trim();if(r){if(r.startsWith("application/json")||r.endsWith("+json"))return "json";if(r==="multipart/form-data")return "formData";if(["application/","audio/","image/","video/"].some(e=>r.startsWith(e)))return "blob";if(r.startsWith("text/"))return "text"}},I=async({security:t,...r})=>{for(let e of t){let a=await A(e,r.auth);if(!a)continue;let i=e.name??"Authorization";switch(e.in){case "query":r.query||(r.query={}),r.query[i]=a;break;case "cookie":r.headers.append("Cookie",`${i}=${a}`);break;case "header":default:r.headers.set(i,a);break}return}},S=t=>W({baseUrl:t.baseUrl,path:t.path,query:t.query,querySerializer:typeof t.querySerializer=="function"?t.querySerializer:E(t.querySerializer),url:t.url}),W=({baseUrl:t,path:r,query:e,querySerializer:a,url:i})=>{let o=i.startsWith("/")?i:`/${i}`,n=(t??"")+o;r&&(n=B({path:r,url:n}));let s=e?a(e):"";return s.startsWith("?")&&(s=s.substring(1)),s&&(n+=`?${s}`),n},C=(t,r)=>{let e={...t,...r};return e.baseUrl?.endsWith("/")&&(e.baseUrl=e.baseUrl.substring(0,e.baseUrl.length-1)),e.headers=x(t.headers,r.headers),e},x=(...t)=>{let r=new Headers;for(let e of t){if(!e||typeof e!="object")continue;let a=e instanceof Headers?e.entries():Object.entries(e);for(let[i,o]of a)if(o===null)r.delete(i);else if(Array.isArray(o))for(let n of o)r.append(i,n);else o!==undefined&&r.set(i,typeof o=="object"?JSON.stringify(o):o);}return r},h=class{_fns;constructor(){this._fns=[];}clear(){this._fns=[];}exists(r){return this._fns.indexOf(r)!==-1}eject(r){let e=this._fns.indexOf(r);e!==-1&&(this._fns=[...this._fns.slice(0,e),...this._fns.slice(e+1)]);}use(r){this._fns=[...this._fns,r];}},T=()=>({error:new h,request:new h,response:new h}),N=E({allowReserved:false,array:{explode:true,style:"form"},object:{explode:true,style:"deepObject"}}),Q={"Content-Type":"application/json"},w=(t={})=>({...R,headers:Q,parseAs:"auto",querySerializer:N,...t});var J=(t={})=>{let r=C(w(),t),e=()=>({...r}),a=n=>(r=C(r,n),e()),i=T(),o=async n=>{let s={...r,...n,fetch:n.fetch??r.fetch??globalThis.fetch,headers:x(r.headers,n.headers)};s.security&&await I({...s,security:s.security}),s.body&&s.bodySerializer&&(s.body=s.bodySerializer(s.body)),(s.body===undefined||s.body==="")&&s.headers.delete("Content-Type");let l=S(s),f={redirect:"follow",...s},u=new Request(l,f);for(let p of i.request._fns)u=await p(u,s);let k=s.fetch,c=await k(u);for(let p of i.response._fns)c=await p(c,u,s);let m={request:u,response:c};if(c.ok){if(c.status===204||c.headers.get("Content-Length")==="0")return {data:{},...m};let p=(s.parseAs==="auto"?P(c.headers.get("Content-Type")):s.parseAs)??"json";if(p==="stream")return {data:c.body,...m};let b=await c[p]();return p==="json"&&(s.responseValidator&&await s.responseValidator(b),s.responseTransformer&&(b=await s.responseTransformer(b))),{data:b,...m}}let g=await c.text();try{g=JSON.parse(g);}catch{}let d=g;for(let p of i.error._fns)d=await p(g,c,u,s);if(d=d||{},s.throwOnError)throw d;return {error:d,...m}};return {buildUrl:S,connect:n=>o({...n,method:"CONNECT"}),delete:n=>o({...n,method:"DELETE"}),get:n=>o({...n,method:"GET"}),getConfig:e,head:n=>o({...n,method:"HEAD"}),interceptors:i,options:n=>o({...n,method:"OPTIONS"}),patch:n=>o({...n,method:"PATCH"}),post:n=>o({...n,method:"POST"}),put:n=>o({...n,method:"PUT"}),request:o,setConfig:a,trace:n=>o({...n,method:"TRACE"})}};
+// This file is auto-generated by @hey-api/openapi-ts
+// @ts-nocheck
+const jsonBodySerializer = {
+    bodySerializer: (body) => JSON.stringify(body, (_key, value) => (typeof value === 'bigint' ? value.toString() : value)),
+};
 
-var version = "0.1.1";
+// This file is auto-generated by @hey-api/openapi-ts
+// @ts-nocheck
+function createSseClient({ onRequest, onSseError, onSseEvent, responseTransformer, responseValidator, sseDefaultRetryDelay, sseMaxRetryAttempts, sseMaxRetryDelay, sseSleepFn, url, ...options }) {
+    let lastEventId;
+    const sleep = sseSleepFn ?? ((ms) => new Promise(resolve => setTimeout(resolve, ms)));
+    const createStream = async function* () {
+        let retryDelay = sseDefaultRetryDelay ?? 3000;
+        let attempt = 0;
+        const signal = options.signal ?? new AbortController().signal;
+        while (true) {
+            if (signal.aborted) {
+                break;
+            }
+            attempt++;
+            const headers = options.headers instanceof Headers ? options.headers : new Headers(options.headers);
+            if (lastEventId !== undefined) {
+                headers.set('Last-Event-ID', lastEventId);
+            }
+            try {
+                const requestInit = {
+                    redirect: 'follow',
+                    ...options,
+                    body: options.serializedBody,
+                    headers,
+                    signal,
+                };
+                let request = new Request(url, requestInit);
+                if (onRequest) {
+                    request = await onRequest(url, requestInit);
+                }
+                // fetch must be assigned here, otherwise it would throw the error:
+                // TypeError: Failed to execute 'fetch' on 'Window': Illegal invocation
+                const _fetch = options.fetch ?? globalThis.fetch;
+                const response = await _fetch(request);
+                if (!response.ok) {
+                    throw new Error(`SSE failed: ${response.status} ${response.statusText}`);
+                }
+                if (!response.body) {
+                    throw new Error('No body in SSE response');
+                }
+                const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+                let buffer = '';
+                const abortHandler = () => {
+                    try {
+                        reader.cancel();
+                    }
+                    catch {
+                        // noop
+                    }
+                };
+                signal.addEventListener('abort', abortHandler);
+                try {
+                    while (true) {
+                        const { done, value } = await reader.read();
+                        if (done) {
+                            break;
+                        }
+                        buffer += value;
+                        buffer = buffer.replace(/\r\n?/g, '\n'); // normalize line endings
+                        const chunks = buffer.split('\n\n');
+                        buffer = chunks.pop() ?? '';
+                        for (const chunk of chunks) {
+                            const lines = chunk.split('\n');
+                            const dataLines = [];
+                            let eventName;
+                            for (const line of lines) {
+                                if (line.startsWith('data:')) {
+                                    dataLines.push(line.replace(/^data:\s*/, ''));
+                                }
+                                else if (line.startsWith('event:')) {
+                                    eventName = line.replace(/^event:\s*/, '');
+                                }
+                                else if (line.startsWith('id:')) {
+                                    lastEventId = line.replace(/^id:\s*/, '');
+                                }
+                                else if (line.startsWith('retry:')) {
+                                    const parsed = Number.parseInt(line.replace(/^retry:\s*/, ''), 10);
+                                    if (!Number.isNaN(parsed)) {
+                                        retryDelay = parsed;
+                                    }
+                                }
+                            }
+                            let data;
+                            let parsedJson = false;
+                            if (dataLines.length) {
+                                const rawData = dataLines.join('\n');
+                                try {
+                                    data = JSON.parse(rawData);
+                                    parsedJson = true;
+                                }
+                                catch {
+                                    data = rawData;
+                                }
+                            }
+                            if (parsedJson) {
+                                if (responseValidator) {
+                                    await responseValidator(data);
+                                }
+                                if (responseTransformer) {
+                                    data = await responseTransformer(data);
+                                }
+                            }
+                            onSseEvent?.({
+                                data,
+                                event: eventName,
+                                id: lastEventId,
+                                retry: retryDelay,
+                            });
+                            if (dataLines.length) {
+                                yield data;
+                            }
+                        }
+                    }
+                }
+                finally {
+                    signal.removeEventListener('abort', abortHandler);
+                    reader.releaseLock();
+                }
+                break; // exit loop on normal completion
+            }
+            catch (error) {
+                // connection failed or aborted; retry after delay
+                onSseError?.(error);
+                if (sseMaxRetryAttempts !== undefined && attempt >= sseMaxRetryAttempts) {
+                    break; // stop after firing error
+                }
+                // exponential backoff: double retry each attempt, cap at 30s
+                const backoff = Math.min(retryDelay * 2 ** (attempt - 1), sseMaxRetryDelay ?? 30000);
+                await sleep(backoff);
+            }
+        }
+    };
+    const stream = createStream();
+    return { stream };
+}
+
+// This file is auto-generated by @hey-api/openapi-ts
+// @ts-nocheck
+const separatorArrayExplode = (style) => {
+    switch (style) {
+        case 'label':
+            return '.';
+        case 'matrix':
+            return ';';
+        case 'simple':
+            return ',';
+        default:
+            return '&';
+    }
+};
+const separatorArrayNoExplode = (style) => {
+    switch (style) {
+        case 'form':
+            return ',';
+        case 'pipeDelimited':
+            return '|';
+        case 'spaceDelimited':
+            return '%20';
+        default:
+            return ',';
+    }
+};
+const separatorObjectExplode = (style) => {
+    switch (style) {
+        case 'label':
+            return '.';
+        case 'matrix':
+            return ';';
+        case 'simple':
+            return ',';
+        default:
+            return '&';
+    }
+};
+const serializeArrayParam = ({ allowReserved, explode, name, style, value, }) => {
+    if (!explode) {
+        const joinedValues = (allowReserved ? value : value.map(v => encodeURIComponent(v))).join(separatorArrayNoExplode(style));
+        switch (style) {
+            case 'label':
+                return `.${joinedValues}`;
+            case 'matrix':
+                return `;${name}=${joinedValues}`;
+            case 'simple':
+                return joinedValues;
+            default:
+                return `${name}=${joinedValues}`;
+        }
+    }
+    const separator = separatorArrayExplode(style);
+    const joinedValues = value
+        .map((v) => {
+        if (style === 'label' || style === 'simple') {
+            return allowReserved ? v : encodeURIComponent(v);
+        }
+        return serializePrimitiveParam({
+            allowReserved,
+            name,
+            value: v,
+        });
+    })
+        .join(separator);
+    return style === 'label' || style === 'matrix' ? separator + joinedValues : joinedValues;
+};
+const serializePrimitiveParam = ({ allowReserved, name, value }) => {
+    if (value === undefined || value === null) {
+        return '';
+    }
+    if (typeof value === 'object') {
+        throw new Error('Deeply-nested arrays/objects aren’t supported. Provide your own `querySerializer()` to handle these.');
+    }
+    return `${name}=${allowReserved ? value : encodeURIComponent(value)}`;
+};
+const serializeObjectParam = ({ allowReserved, explode, name, style, value, valueOnly, }) => {
+    if (value instanceof Date) {
+        return valueOnly ? value.toISOString() : `${name}=${value.toISOString()}`;
+    }
+    if (style !== 'deepObject' && !explode) {
+        let values = [];
+        Object.entries(value).forEach(([key, v]) => {
+            values = [...values, key, allowReserved ? v : encodeURIComponent(v)];
+        });
+        const joinedValues = values.join(',');
+        switch (style) {
+            case 'form':
+                return `${name}=${joinedValues}`;
+            case 'label':
+                return `.${joinedValues}`;
+            case 'matrix':
+                return `;${name}=${joinedValues}`;
+            default:
+                return joinedValues;
+        }
+    }
+    const separator = separatorObjectExplode(style);
+    const joinedValues = Object.entries(value)
+        .map(([key, v]) => serializePrimitiveParam({
+        allowReserved,
+        name: style === 'deepObject' ? `${name}[${key}]` : key,
+        value: v,
+    }))
+        .join(separator);
+    return style === 'label' || style === 'matrix' ? separator + joinedValues : joinedValues;
+};
+
+// This file is auto-generated by @hey-api/openapi-ts
+// @ts-nocheck
+const PATH_PARAM_RE = /\{[^{}]+\}/g;
+const defaultPathSerializer = ({ path, url: _url }) => {
+    let url = _url;
+    const matches = _url.match(PATH_PARAM_RE);
+    if (matches) {
+        for (const match of matches) {
+            let explode = false;
+            let name = match.substring(1, match.length - 1);
+            let style = 'simple';
+            if (name.endsWith('*')) {
+                explode = true;
+                name = name.substring(0, name.length - 1);
+            }
+            if (name.startsWith('.')) {
+                name = name.substring(1);
+                style = 'label';
+            }
+            else if (name.startsWith(';')) {
+                name = name.substring(1);
+                style = 'matrix';
+            }
+            const value = path[name];
+            if (value === undefined || value === null) {
+                continue;
+            }
+            if (Array.isArray(value)) {
+                url = url.replace(match, serializeArrayParam({ explode, name, style, value }));
+                continue;
+            }
+            if (typeof value === 'object') {
+                url = url.replace(match, serializeObjectParam({
+                    explode,
+                    name,
+                    style,
+                    value: value,
+                    valueOnly: true,
+                }));
+                continue;
+            }
+            if (style === 'matrix') {
+                url = url.replace(match, `;${serializePrimitiveParam({
+                    name,
+                    value: value,
+                })}`);
+                continue;
+            }
+            const replaceValue = encodeURIComponent(style === 'label' ? `.${value}` : value);
+            url = url.replace(match, replaceValue);
+        }
+    }
+    return url;
+};
+const getUrl = ({ baseUrl, path, query, querySerializer, url: _url, }) => {
+    const pathUrl = _url.startsWith('/') ? _url : `/${_url}`;
+    let url = (baseUrl ?? '') + pathUrl;
+    if (path) {
+        url = defaultPathSerializer({ path, url });
+    }
+    let search = query ? querySerializer(query) : '';
+    if (search.startsWith('?')) {
+        search = search.substring(1);
+    }
+    if (search) {
+        url += `?${search}`;
+    }
+    return url;
+};
+function getValidRequestBody(options) {
+    const hasBody = options.body !== undefined;
+    const isSerializedBody = hasBody && options.bodySerializer;
+    if (isSerializedBody) {
+        if ('serializedBody' in options) {
+            const hasSerializedBody = options.serializedBody !== undefined && options.serializedBody !== '';
+            return hasSerializedBody ? options.serializedBody : null;
+        }
+        // not all clients implement a serializedBody property (i.e., client-axios)
+        return options.body !== '' ? options.body : null;
+    }
+    // plain/text body
+    if (hasBody) {
+        return options.body;
+    }
+    // no body was provided
+    return undefined;
+}
+
+// This file is auto-generated by @hey-api/openapi-ts
+// @ts-nocheck
+const getAuthToken = async (auth, callback) => {
+    const token = typeof callback === 'function' ? await callback(auth) : callback;
+    if (!token) {
+        return;
+    }
+    if (auth.scheme === 'bearer') {
+        return `Bearer ${token}`;
+    }
+    if (auth.scheme === 'basic') {
+        return `Basic ${btoa(token)}`;
+    }
+    return token;
+};
+
+// This file is auto-generated by @hey-api/openapi-ts
+// @ts-nocheck
+const createQuerySerializer = ({ parameters = {}, ...args } = {}) => {
+    const querySerializer = (queryParams) => {
+        const search = [];
+        if (queryParams && typeof queryParams === 'object') {
+            for (const name in queryParams) {
+                const value = queryParams[name];
+                if (value === undefined || value === null) {
+                    continue;
+                }
+                const options = parameters[name] || args;
+                if (Array.isArray(value)) {
+                    const serializedArray = serializeArrayParam({
+                        allowReserved: options.allowReserved,
+                        explode: true,
+                        name,
+                        style: 'form',
+                        value,
+                        ...options.array,
+                    });
+                    if (serializedArray) {
+                        search.push(serializedArray);
+                    }
+                }
+                else if (typeof value === 'object') {
+                    const serializedObject = serializeObjectParam({
+                        allowReserved: options.allowReserved,
+                        explode: true,
+                        name,
+                        style: 'deepObject',
+                        value: value,
+                        ...options.object,
+                    });
+                    if (serializedObject) {
+                        search.push(serializedObject);
+                    }
+                }
+                else {
+                    const serializedPrimitive = serializePrimitiveParam({
+                        allowReserved: options.allowReserved,
+                        name,
+                        value: value,
+                    });
+                    if (serializedPrimitive) {
+                        search.push(serializedPrimitive);
+                    }
+                }
+            }
+        }
+        return search.join('&');
+    };
+    return querySerializer;
+};
+/**
+ * Infers parseAs value from provided Content-Type header.
+ */
+const getParseAs = (contentType) => {
+    if (!contentType) {
+        // If no Content-Type header is provided, the best we can do is return the raw response body,
+        // which is effectively the same as the 'stream' option.
+        return 'stream';
+    }
+    const cleanContent = contentType.split(';')[0]?.trim();
+    if (!cleanContent) {
+        return;
+    }
+    if (cleanContent.startsWith('application/json') || cleanContent.endsWith('+json')) {
+        return 'json';
+    }
+    if (cleanContent === 'multipart/form-data') {
+        return 'formData';
+    }
+    if (['application/', 'audio/', 'image/', 'video/'].some(type => cleanContent.startsWith(type))) {
+        return 'blob';
+    }
+    if (cleanContent.startsWith('text/')) {
+        return 'text';
+    }
+};
+const checkForExistence = (options, name) => {
+    if (!name) {
+        return false;
+    }
+    if (options.headers.has(name) || options.query?.[name] || options.headers.get('Cookie')?.includes(`${name}=`)) {
+        return true;
+    }
+    return false;
+};
+async function setAuthParams(options) {
+    for (const auth of options.security ?? []) {
+        if (checkForExistence(options, auth.name)) {
+            continue;
+        }
+        const token = await getAuthToken(auth, options.auth);
+        if (!token) {
+            continue;
+        }
+        const name = auth.name ?? 'Authorization';
+        switch (auth.in) {
+            case 'query':
+                if (!options.query) {
+                    options.query = {};
+                }
+                options.query[name] = token;
+                break;
+            case 'cookie':
+                options.headers.append('Cookie', `${name}=${token}`);
+                break;
+            case 'header':
+            default:
+                options.headers.set(name, token);
+                break;
+        }
+    }
+}
+const buildUrl = options => getUrl({
+    baseUrl: options.baseUrl,
+    path: options.path,
+    query: options.query,
+    querySerializer: typeof options.querySerializer === 'function' ? options.querySerializer : createQuerySerializer(options.querySerializer),
+    url: options.url,
+});
+const mergeConfigs = (a, b) => {
+    const config = { ...a, ...b };
+    if (config.baseUrl?.endsWith('/')) {
+        config.baseUrl = config.baseUrl.substring(0, config.baseUrl.length - 1);
+    }
+    config.headers = mergeHeaders(a.headers, b.headers);
+    return config;
+};
+const headersEntries = (headers) => {
+    const entries = [];
+    headers.forEach((value, key) => {
+        entries.push([key, value]);
+    });
+    return entries;
+};
+const mergeHeaders = (...headers) => {
+    const mergedHeaders = new Headers();
+    for (const header of headers) {
+        if (!header) {
+            continue;
+        }
+        const iterator = header instanceof Headers ? headersEntries(header) : Object.entries(header);
+        for (const [key, value] of iterator) {
+            if (value === null) {
+                mergedHeaders.delete(key);
+            }
+            else if (Array.isArray(value)) {
+                for (const v of value) {
+                    mergedHeaders.append(key, v);
+                }
+            }
+            else if (value !== undefined) {
+                // assume object headers are meant to be JSON stringified, i.e., their
+                // content value in OpenAPI specification is 'application/json'
+                mergedHeaders.set(key, typeof value === 'object' ? JSON.stringify(value) : value);
+            }
+        }
+    }
+    return mergedHeaders;
+};
+class Interceptors {
+    fns = [];
+    clear() {
+        this.fns = [];
+    }
+    eject(id) {
+        const index = this.getInterceptorIndex(id);
+        if (this.fns[index]) {
+            this.fns[index] = null;
+        }
+    }
+    exists(id) {
+        const index = this.getInterceptorIndex(id);
+        return Boolean(this.fns[index]);
+    }
+    getInterceptorIndex(id) {
+        if (typeof id === 'number') {
+            return this.fns[id] ? id : -1;
+        }
+        return this.fns.indexOf(id);
+    }
+    update(id, fn) {
+        const index = this.getInterceptorIndex(id);
+        if (this.fns[index]) {
+            this.fns[index] = fn;
+            return id;
+        }
+        return false;
+    }
+    use(fn) {
+        this.fns.push(fn);
+        return this.fns.length - 1;
+    }
+}
+const createInterceptors = () => ({
+    error: new Interceptors(),
+    request: new Interceptors(),
+    response: new Interceptors(),
+});
+const defaultQuerySerializer = createQuerySerializer({
+    allowReserved: false,
+    array: {
+        explode: true,
+        style: 'form',
+    },
+    object: {
+        explode: true,
+        style: 'deepObject',
+    },
+});
+const defaultHeaders = {
+    'Content-Type': 'application/json',
+};
+const createConfig = (override = {}) => ({
+    ...jsonBodySerializer,
+    headers: defaultHeaders,
+    parseAs: 'auto',
+    querySerializer: defaultQuerySerializer,
+    ...override,
+});
+
+// This file is auto-generated by @hey-api/openapi-ts
+// @ts-nocheck
+const createClient = (config = {}) => {
+    let _config = mergeConfigs(createConfig(), config);
+    const getConfig = () => ({ ..._config });
+    const setConfig = (config) => {
+        _config = mergeConfigs(_config, config);
+        return getConfig();
+    };
+    const interceptors = createInterceptors();
+    const beforeRequest = async (options) => {
+        const opts = {
+            ..._config,
+            ...options,
+            fetch: options.fetch ?? _config.fetch ?? globalThis.fetch,
+            headers: mergeHeaders(_config.headers, options.headers),
+            serializedBody: undefined,
+        };
+        if (opts.security) {
+            await setAuthParams(opts);
+        }
+        if (opts.requestValidator) {
+            await opts.requestValidator(opts);
+        }
+        if (opts.body !== undefined && opts.bodySerializer) {
+            opts.serializedBody = opts.bodySerializer(opts.body);
+        }
+        // remove Content-Type header if body is empty to avoid sending invalid requests
+        if (opts.body === undefined || opts.serializedBody === '') {
+            opts.headers.delete('Content-Type');
+        }
+        const resolvedOpts = opts;
+        const url = buildUrl(resolvedOpts);
+        return { opts: resolvedOpts, url };
+    };
+    const request = async (options) => {
+        const throwOnError = options.throwOnError ?? _config.throwOnError;
+        const responseStyle = options.responseStyle ?? _config.responseStyle;
+        let request;
+        let response;
+        try {
+            const { opts, url } = await beforeRequest(options);
+            const requestInit = {
+                redirect: 'follow',
+                ...opts,
+                body: getValidRequestBody(opts),
+            };
+            request = new Request(url, requestInit);
+            for (const fn of interceptors.request.fns) {
+                if (fn) {
+                    request = await fn(request, opts);
+                }
+            }
+            // fetch must be assigned here, otherwise it would throw the error:
+            // TypeError: Failed to execute 'fetch' on 'Window': Illegal invocation
+            const _fetch = opts.fetch;
+            response = await _fetch(request);
+            for (const fn of interceptors.response.fns) {
+                if (fn) {
+                    response = await fn(response, request, opts);
+                }
+            }
+            const result = {
+                request,
+                response,
+            };
+            if (response.ok) {
+                const parseAs = (opts.parseAs === 'auto' ? getParseAs(response.headers.get('Content-Type')) : opts.parseAs) ?? 'json';
+                if (response.status === 204 || response.headers.get('Content-Length') === '0') {
+                    let emptyData;
+                    switch (parseAs) {
+                        case 'arrayBuffer':
+                        case 'blob':
+                        case 'text':
+                            emptyData = await response[parseAs]();
+                            break;
+                        case 'formData':
+                            emptyData = new FormData();
+                            break;
+                        case 'stream':
+                            emptyData = response.body;
+                            break;
+                        case 'json':
+                        default:
+                            emptyData = {};
+                            break;
+                    }
+                    return opts.responseStyle === 'data'
+                        ? emptyData
+                        : {
+                            data: emptyData,
+                            ...result,
+                        };
+                }
+                let data;
+                switch (parseAs) {
+                    case 'arrayBuffer':
+                    case 'blob':
+                    case 'formData':
+                    case 'text':
+                        data = await response[parseAs]();
+                        break;
+                    case 'json': {
+                        // Some servers return 200 with no Content-Length and empty body.
+                        // response.json() would throw; read as text and parse if non-empty.
+                        const text = await response.text();
+                        data = text ? JSON.parse(text) : {};
+                        break;
+                    }
+                    case 'stream':
+                        return opts.responseStyle === 'data'
+                            ? response.body
+                            : {
+                                data: response.body,
+                                ...result,
+                            };
+                }
+                if (parseAs === 'json') {
+                    if (opts.responseValidator) {
+                        await opts.responseValidator(data);
+                    }
+                    if (opts.responseTransformer) {
+                        data = await opts.responseTransformer(data);
+                    }
+                }
+                return opts.responseStyle === 'data'
+                    ? data
+                    : {
+                        data,
+                        ...result,
+                    };
+            }
+            const textError = await response.text();
+            let jsonError;
+            try {
+                jsonError = JSON.parse(textError);
+            }
+            catch {
+                // noop
+            }
+            throw jsonError ?? textError;
+        }
+        catch (error) {
+            let finalError = error;
+            for (const fn of interceptors.error.fns) {
+                if (fn) {
+                    finalError = await fn(finalError, response, request, options);
+                }
+            }
+            finalError = finalError || {};
+            if (throwOnError) {
+                throw finalError;
+            }
+            // TODO: we probably want to return error and improve types
+            return responseStyle === 'data'
+                ? undefined
+                : {
+                    error: finalError,
+                    request,
+                    response,
+                };
+        }
+    };
+    const makeMethodFn = (method) => (options) => request({ ...options, method });
+    const makeSseFn = (method) => async (options) => {
+        const { opts, url } = await beforeRequest(options);
+        return createSseClient({
+            ...opts,
+            body: opts.body,
+            method,
+            onRequest: async (url, init) => {
+                let request = new Request(url, init);
+                for (const fn of interceptors.request.fns) {
+                    if (fn) {
+                        request = await fn(request, opts);
+                    }
+                }
+                return request;
+            },
+            serializedBody: getValidRequestBody(opts),
+            url,
+        });
+    };
+    const _buildUrl = options => buildUrl({ ..._config, ...options });
+    return {
+        buildUrl: _buildUrl,
+        connect: makeMethodFn('CONNECT'),
+        delete: makeMethodFn('DELETE'),
+        get: makeMethodFn('GET'),
+        getConfig,
+        head: makeMethodFn('HEAD'),
+        interceptors,
+        options: makeMethodFn('OPTIONS'),
+        patch: makeMethodFn('PATCH'),
+        post: makeMethodFn('POST'),
+        put: makeMethodFn('PUT'),
+        request,
+        setConfig,
+        sse: {
+            connect: makeSseFn('CONNECT'),
+            delete: makeSseFn('DELETE'),
+            get: makeSseFn('GET'),
+            head: makeSseFn('HEAD'),
+            options: makeSseFn('OPTIONS'),
+            patch: makeSseFn('PATCH'),
+            post: makeSseFn('POST'),
+            put: makeSseFn('PUT'),
+            trace: makeSseFn('TRACE'),
+        },
+        trace: makeMethodFn('TRACE'),
+    };
+};
+
+var version = "0.5.0";
 var pkg = {
 	version: version};
 
 class HttpError extends Error {
+    request;
+    response;
     constructor(request, response) {
         super(`HTTP ${response.status} ${response.statusText}`);
         this.request = request;
         this.response = response;
+        this.name = 'HttpError';
         Object.defineProperty(this, 'request', { enumerable: false });
         Object.defineProperty(this, 'response', { enumerable: false });
     }
 }
 
 class ApiError extends HttpError {
+    data;
     constructor(request, response, data) {
         super(request, response);
         this.data = data;
+        this.name = 'ApiError';
     }
 }
 
 // This file is auto-generated by @hey-api/openapi-ts
-const client = J(w({
-    baseUrl: 'https://api.globalping.io',
-}));
+// @ts-nocheck
+const client = createClient(createConfig({ baseUrl: 'https://api.globalping.io' }));
 
 // This file is auto-generated by @hey-api/openapi-ts
+// @ts-nocheck
 /**
  * Create a measurement
+ *
  * Creates a new measurement with parameters set in the request body.
  * The measurement runs asynchronously and you can retrieve its current state at the URL returned in the `Location` header.
  *
@@ -390132,31 +390939,31 @@ const client = J(w({
  * - Repeating the measurement with fewer probes.
  *
  */
-const createMeasurement = (options) => {
-    var _a;
-    return ((_a = options === null || options === void 0 ? void 0 : options.client) !== null && _a !== void 0 ? _a : client).post({
-        security: [
-            {
-                scheme: 'bearer',
-                type: 'http',
-            },
-            {
-                scheme: 'bearer',
-                type: 'http',
-            },
-        ],
-        url: '/v1/measurements',
-        ...options,
-        headers: {
-            'Content-Type': 'application/json',
-            ...options === null || options === void 0 ? void 0 : options.headers,
+const createMeasurement = (options) => (options.client ?? client).post({
+    security: [
+        {
+            key: 'BearerAuth',
+            scheme: 'bearer',
+            type: 'http',
         },
-    });
-};
+        {
+            key: 'OAuth2',
+            scheme: 'bearer',
+            type: 'http',
+        },
+    ],
+    url: '/v1/measurements',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers,
+    },
+});
 /**
  * Get a measurement by ID
+ *
  * Returns the status and results of an existing measurement.
- * Measurements are typically available for up to 7 days after creation.
+ * Measurements are typically available for up to six months after creation.
  *
  * > **Tip**: A link to this endpoint is returned in the `Location` response header when creating the measurement.
  *
@@ -390171,60 +390978,51 @@ const createMeasurement = (options) => {
  * requests per second may trigger a rate limit and prevent you from accessing the results for a few seconds.
  *
  */
-const getMeasurement = (options) => {
-    var _a;
-    return ((_a = options.client) !== null && _a !== void 0 ? _a : client).get({
-        url: '/v1/measurements/{id}',
-        ...options,
-    });
-};
+const getMeasurement = (options) => (options.client ?? client).get({ url: '/v1/measurements/{id}', ...options });
 /**
  * List probes currently online
+ *
  * Returns a list of all probes currently online and their metadata, such as location and assigned tags.
  *
  * > **Note**: Probes don't expose unique IDs that would allow you to explicitly select them.
  * Instead, specify the requested location or an ID of an existing measurement when creating new measurements.
  *
  */
-const listProbes = (options) => {
-    var _a;
-    return ((_a = options === null || options === void 0 ? void 0 : options.client) !== null && _a !== void 0 ? _a : client).get({
-        url: '/v1/probes',
-        ...options,
-    });
-};
+const listProbes = (options) => (options?.client ?? client).get({ url: '/v1/probes', ...options });
 /**
  * Get current rate limits
+ *
  * Returns rate limits for the current user (if authenticated) or IP address (if not authenticated).
  *
  */
-const getLimits = (options) => {
-    var _a;
-    return ((_a = options === null || options === void 0 ? void 0 : options.client) !== null && _a !== void 0 ? _a : client).get({
-        security: [
-            {
-                scheme: 'bearer',
-                type: 'http',
-            },
-            {
-                scheme: 'bearer',
-                type: 'http',
-            },
-        ],
-        url: '/v1/limits',
-        ...options,
-    });
-};
+const getLimits = (options) => (options?.client ?? client).get({
+    security: [
+        {
+            key: 'BearerAuth',
+            scheme: 'bearer',
+            type: 'http',
+        },
+        {
+            key: 'OAuth2',
+            scheme: 'bearer',
+            type: 'http',
+        },
+    ],
+    url: '/v1/limits',
+    ...options,
+});
 
 // This file is auto-generated by @hey-api/openapi-ts
+// @ts-nocheck
+/**
+ * The transport protocol to use.
+ */
+const PingProtocol = { ICMP: 'ICMP', TCP: 'TCP' };
 /**
  * EXPERIMENTAL: The IP version to use. Only allowed if the target is a hostname.
  *
  */
-const IpVersion = {
-    4: 4,
-    6: 6,
-};
+const IpVersion = { 4: 4, 6: 6 };
 /**
  * The transport protocol to use.
  */
@@ -390257,10 +391055,7 @@ const DnsQueryType = {
 /**
  * The protocol to use for the DNS query.
  */
-const DnsProtocol = {
-    TCP: 'TCP',
-    UDP: 'UDP',
-};
+const DnsProtocol = { TCP: 'TCP', UDP: 'UDP' };
 /**
  * The transport protocol to use.
  */
@@ -390277,6 +391072,9 @@ const HttpRequestMethod = {
     GET: 'GET',
     OPTIONS: 'OPTIONS',
 };
+/**
+ * The protocol to use for the HTTP request.
+ */
 const HttpProtocol = {
     HTTP: 'HTTP',
     HTTPS: 'HTTPS',
@@ -390338,48 +391136,86 @@ const RegionName = {
 const TlsKeyType = {
     RSA: 'RSA',
     EC: 'EC',
-    NULL: 'null',
+    NULL: null,
 };
 /**
  * The current measurement status. Any value other than `in-progress` is final.
  */
-const MeasurementStatus = {
-    IN_PROGRESS: 'in-progress',
-    FINISHED: 'finished',
+const MeasurementStatus = { IN_PROGRESS: 'in-progress', FINISHED: 'finished' };
+/**
+ * EXPERIMENTAL: The most likely source of the failure:
+ * - `target` covers the target and its network path, including misconfigured DNS records and timeouts,
+ * - `resolver` covers failures communicating with or receiving an unusable response from the DNS resolver,
+ * - `internal` covers Globalping probe and API failures.
+ * The exact source cannot always be determined reliably, so this field is a best-effort classification.
+ *
+ */
+const FailureSource = {
+    TARGET: 'target',
+    RESOLVER: 'resolver',
+    INTERNAL: 'internal',
 };
 /**
  * Type of the rate limit.
  */
-const RateLimitType = {
-    IP: 'ip',
-    USER: 'user',
-};
+const RateLimitType = { IP: 'ip', USER: 'user' };
 
-const wait = async (ms) => {
-    await new Promise(resolve => setTimeout(resolve, ms));
+const wait = async (ms, signal) => {
+    await new Promise((resolve, reject) => {
+        signal?.throwIfAborted();
+        const abortHandler = () => {
+            clearTimeout(timeout);
+            // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors -- AbortSignal reasons can be any value.
+            reject(signal?.reason);
+        };
+        const timeout = setTimeout(() => {
+            signal?.removeEventListener('abort', abortHandler);
+            resolve();
+        }, ms);
+        signal?.addEventListener('abort', abortHandler, { once: true });
+    });
 };
 
 class Globalping {
+    client;
+    userAgent;
+    throwApiErrors;
+    timeout;
     constructor({ auth, userAgent, throwApiErrors, timeout } = {}) {
-        this.userAgent = userAgent !== null && userAgent !== void 0 ? userAgent : `globalping-typescript/${pkg.version} (https://github.com/jsdelivr/globalping-typescript)`;
-        this.throwApiErrors = throwApiErrors !== null && throwApiErrors !== void 0 ? throwApiErrors : false;
-        this.timeout = timeout !== null && timeout !== void 0 ? timeout : 30000;
-        this.auth = auth;
-        this.client = J(w({
+        this.userAgent = userAgent ?? `globalping-typescript/${pkg.version} (https://github.com/jsdelivr/globalping-typescript)`;
+        this.throwApiErrors = throwApiErrors ?? false;
+        this.timeout = timeout ?? 30000;
+        this.client = createClient(createConfig({
+            auth,
             baseUrl: 'https://api.globalping.io',
+            fetch: (...args) => {
+                const request = new Request(...args);
+                const headers = new Headers(request.headers);
+                headers.set('User-Agent', this.userAgent);
+                return fetch(new Request(request, {
+                    headers,
+                    signal: AbortSignal.any([request.signal, AbortSignal.timeout(this.timeout)]),
+                }));
+            },
         }));
     }
     /**
      * @see {@link sdk.createMeasurement} for the API docs
      */
     createMeasurement(measurement) {
-        return this.transformResult(this.request(createMeasurement, { body: measurement }));
+        return this.transformResult(createMeasurement({
+            body: measurement,
+            client: this.client,
+        }));
     }
     /**
      * @see {@link sdk.getMeasurement} for the API docs
      */
     async getMeasurement(id) {
-        const result = await this.transformResult(this.request(getMeasurement, { path: { id } }));
+        const result = await this.transformResult(getMeasurement({
+            path: { id },
+            client: this.client,
+        }));
         if (!result.ok) {
             return result;
         }
@@ -390388,19 +391224,26 @@ class Globalping {
     /**
      * @see {@link sdk.getMeasurement} for the API docs
      */
-    async awaitMeasurement(id) {
+    async awaitMeasurement(id, { signal } = {}) {
         const getMeasurement$1 = (eTag) => {
-            return this.request(getMeasurement, {
+            return getMeasurement({
                 path: { id },
                 headers: eTag ? {
                     'If-None-Match': eTag,
                 } : {},
+                ...signal ? { signal } : {},
+                client: this.client,
             });
         };
-        let internalResult = await getMeasurement$1();
+        const start = Date.now();
+        let internalResult = Globalping.requireRequestCompleted(await getMeasurement$1());
+        const maxTime = internalResult.data?.timeout === undefined ? 45000 : (internalResult.data.timeout + 10) * 1000;
         while (internalResult.data && internalResult.data.status === MeasurementStatus.IN_PROGRESS) {
-            await wait(500);
-            const newInternalResult = await getMeasurement$1(internalResult.response.headers.get('ETag'));
+            if (Date.now() - start > maxTime) {
+                throw new Error(`Timed out waiting for measurement ${id} to finish.`);
+            }
+            await wait(500, signal);
+            const newInternalResult = Globalping.requireRequestCompleted(await getMeasurement$1(internalResult.response.headers.get('ETag')));
             if (newInternalResult.response.status !== 304) {
                 internalResult = newInternalResult;
             }
@@ -390417,41 +391260,39 @@ class Globalping {
      * @see {@link sdk.listProbes} for the API docs
      */
     async listProbes() {
-        return this.transformResult(this.request(listProbes));
+        return this.transformResult(listProbes({
+            client: this.client,
+        }));
     }
     /**
      * @see {@link sdk.getLimits} for the API docs
      */
     async getLimits() {
-        return this.transformResult(this.request(getLimits));
-    }
-    request(fn, options) {
-        const optionsWithDefaults = {
-            auth: this.auth,
-            timeout: this.timeout,
-            userAgent: this.userAgent,
-            ...(options || {}),
-        };
-        return fn({
+        return this.transformResult(getLimits({
             client: this.client,
-            fetch: (request) => {
-                var _a;
-                const headers = new Headers(request.headers);
-                headers.set('User-Agent', optionsWithDefaults.userAgent);
-                if (optionsWithDefaults.auth) {
-                    headers.set('Authorization', `Bearer ${optionsWithDefaults.auth}`);
-                }
-                return fetch(new Request(request, {
-                    headers,
-                    signal: (_a = optionsWithDefaults.signal) !== null && _a !== void 0 ? _a : AbortSignal.timeout(optionsWithDefaults.timeout),
-                }));
-            },
-            ...optionsWithDefaults,
-        });
+        }));
+    }
+    static requireRequestCompleted(result) {
+        if (!result.request || !result.response) {
+            if ('error' in result) {
+                throw result.error;
+            }
+            throw new Error('Request failed before receiving a response.');
+        }
+        return result;
     }
     async transformResult(requestResult) {
-        const { data, error, request, response } = await requestResult;
+        const internalResult = Globalping.requireRequestCompleted(await requestResult);
+        const { data, error, request, response } = internalResult;
         if (error != null) {
+            if (response.ok) {
+                if (error instanceof Error) {
+                    throw error;
+                }
+                const responseError = new Error('Failed to process response.');
+                Object.defineProperty(responseError, 'cause', { value: error });
+                throw responseError;
+            }
             if (typeof error !== 'object' || !('error' in error)) {
                 throw new HttpError(request, response);
             }
@@ -390491,18 +391332,1018 @@ class Globalping {
     }
 }
 
+// This file is auto-generated by scripts/generate-schemas.js
+const PingProtocolSchema = {
+    type: 'string',
+    description: 'The transport protocol to use.',
+    enum: ['ICMP', 'TCP'],
+    default: 'ICMP',
+};
+const IpVersionSchema = {
+    type: 'integer',
+    description: 'EXPERIMENTAL: The IP version to use. Only allowed if the target is a hostname.',
+    enum: [4, 6],
+    default: 4,
+};
+const MeasurementPingOptionsSchema = {
+    type: 'object',
+    title: 'PingOptions',
+    additionalProperties: false,
+    properties: {
+        packets: { type: 'integer', description: 'The number of packets to send.', default: 3, minimum: 1, maximum: 16 },
+        protocol: PingProtocolSchema,
+        port: {
+            type: 'integer',
+            description: 'The destination port for the packets. Applies only for the `TCP` protocol.',
+            minimum: 0,
+            maximum: 65535,
+            default: 80,
+        },
+        ipVersion: IpVersionSchema,
+    },
+};
+const TracerouteProtocolSchema = {
+    type: 'string',
+    description: 'The transport protocol to use.',
+    enum: ['ICMP', 'TCP', 'UDP'],
+    default: 'ICMP',
+};
+const MeasurementTracerouteOptionsSchema = {
+    type: 'object',
+    title: 'TracerouteOptions',
+    additionalProperties: false,
+    properties: {
+        protocol: TracerouteProtocolSchema,
+        port: {
+            type: 'integer',
+            description: 'The destination port for the packets. Applies only for the `TCP` protocol.',
+            minimum: 0,
+            maximum: 65535,
+            default: 80,
+        },
+        ipVersion: IpVersionSchema,
+    },
+};
+const DnsQueryTypeSchema = {
+    type: 'string',
+    description: 'The type of DNS query.',
+    enum: ['A', 'AAAA', 'ANY', 'CNAME', 'DNSKEY', 'DS', 'HTTPS', 'MX', 'NS', 'NSEC', 'PTR', 'RRSIG', 'SOA', 'TXT', 'SRV', 'SVCB'],
+    default: 'A',
+};
+const DnsMeasurementResolverSchema = {
+    description: 'A DNS resolver to use for the query. Defaults to the probe system resolver.',
+    anyOf: [
+        { type: 'string', format: 'ipv4', description: 'The IPv4 address of the resolver.' },
+        { type: 'string', format: 'ipv6', description: 'EXPERIMENTAL: The IPv6 address of the resolver.' },
+        { type: 'string', format: 'hostname', description: 'The Fully Qualified Domain Name (FQDN) of the resolver.' },
+    ],
+};
+const DnsProtocolSchema = {
+    type: 'string',
+    description: 'The protocol to use for the DNS query.',
+    enum: ['TCP', 'UDP'],
+    default: 'UDP',
+};
+const MeasurementDnsOptionsSchema = {
+    type: 'object',
+    title: 'DnsOptions',
+    additionalProperties: false,
+    properties: {
+        query: {
+            type: 'object',
+            description: 'The DNS query properties.',
+            additionalProperties: false,
+            properties: { type: DnsQueryTypeSchema },
+        },
+        resolver: DnsMeasurementResolverSchema,
+        protocol: DnsProtocolSchema,
+        port: { type: 'integer', description: 'The port number to send the query to.', minimum: 0, maximum: 65535, default: 53 },
+        ipVersion: {
+            allOf: [IpVersionSchema, { description: 'EXPERIMENTAL: The IP version to use. Only allowed if the resolver is a hostname.' }],
+        },
+        trace: {
+            type: 'boolean',
+            description: 'Toggles tracing of the delegation path from the root servers down to the target domain name.',
+            default: false,
+        },
+    },
+};
+const MtrProtocolSchema = {
+    type: 'string',
+    description: 'The transport protocol to use.',
+    enum: ['ICMP', 'TCP', 'UDP'],
+    default: 'ICMP',
+};
+const MeasurementMtrOptionsSchema = {
+    type: 'object',
+    title: 'MtrOptions',
+    additionalProperties: false,
+    properties: {
+        packets: { type: 'integer', description: 'The number of packets to send to each hop.', default: 3, minimum: 1, maximum: 16 },
+        protocol: MtrProtocolSchema,
+        port: {
+            type: 'integer',
+            description: 'The destination port for the packets. Applies only for the `TCP` and `UDP` protocols.',
+            minimum: 0,
+            maximum: 65535,
+            default: 80,
+        },
+        ipVersion: IpVersionSchema,
+    },
+};
+const HttpRequestMethodSchema = {
+    type: 'string',
+    description: 'The HTTP method to use.',
+    enum: ['HEAD', 'GET', 'OPTIONS'],
+    default: 'HEAD',
+};
+const HttpMeasurementResolverSchema = {
+    description: 'A DNS resolver to use for the query. Defaults to the probe system resolver.',
+    anyOf: [
+        { type: 'string', format: 'ipv4', description: 'The IPv4 address of the resolver.' },
+        { type: 'string', format: 'ipv6', description: 'EXPERIMENTAL: The IPv6 address of the resolver.' },
+    ],
+};
+const HttpProtocolSchema = {
+    type: 'string',
+    description: 'The protocol to use for the HTTP request.',
+    enum: ['HTTP', 'HTTPS', 'HTTP2'],
+    default: 'HTTPS',
+};
+const MeasurementHttpOptionsSchema = {
+    type: 'object',
+    title: 'HttpOptions',
+    additionalProperties: false,
+    properties: {
+        request: {
+            type: 'object',
+            description: 'The HTTP request properties.',
+            additionalProperties: false,
+            properties: {
+                host: { type: 'string', description: 'An optional override for the `Host` header. The default value is based on the `target`.' },
+                path: { type: 'string', description: 'The path portion of the URL.' },
+                query: { type: 'string', description: 'The query string portion of the URL.' },
+                method: HttpRequestMethodSchema,
+                headers: {
+                    type: 'object',
+                    description: 'Additional request headers. Note that the `Host` and `User-Agent` are reserved and internally overridden.',
+                    additionalProperties: { type: 'string' },
+                },
+            },
+        },
+        resolver: HttpMeasurementResolverSchema,
+        protocol: HttpProtocolSchema,
+        port: {
+            type: 'integer',
+            description: 'The port number to use. Defaults to `443` for `HTTPS` and `HTTP2`, `80` for `HTTP`.',
+            minimum: 0,
+            maximum: 65535,
+        },
+        ipVersion: IpVersionSchema,
+    },
+};
+const MeasurementOptionsConditionsSchema = {
+    allOf: [
+        {
+            if: { type: 'object', properties: { type: { const: 'ping' } } },
+            then: { type: 'object', properties: { measurementOptions: MeasurementPingOptionsSchema } },
+        },
+        {
+            if: { type: 'object', properties: { type: { const: 'traceroute' } } },
+            then: { type: 'object', properties: { measurementOptions: MeasurementTracerouteOptionsSchema } },
+        },
+        {
+            if: { type: 'object', properties: { type: { const: 'dns' } } },
+            then: { type: 'object', properties: { measurementOptions: MeasurementDnsOptionsSchema } },
+        },
+        {
+            if: { type: 'object', properties: { type: { const: 'mtr' } } },
+            then: { type: 'object', properties: { measurementOptions: MeasurementMtrOptionsSchema } },
+        },
+        {
+            if: { type: 'object', properties: { type: { const: 'http' } } },
+            then: { type: 'object', properties: { measurementOptions: MeasurementHttpOptionsSchema } },
+        },
+    ],
+};
+const MeasurementTypeSchema = {
+    type: 'string',
+    description: 'The measurement type.',
+    enum: ['ping', 'traceroute', 'dns', 'mtr', 'http'],
+};
+const MeasurementTargetSchema = {
+    type: 'string',
+    description: 'A publicly reachable measurement target.\nTypically a hostname, an IPv4 address, or IPv6 address, depending on the measurement `type`.\nSupport for IPv6 targets is currently considered experimental.',
+};
+const ContinentCodeSchema = {
+    type: 'string',
+    description: 'A two-letter continent code.',
+    enum: ['AF', 'AN', 'AS', 'EU', 'NA', 'OC', 'SA'],
+};
+const RegionNameSchema = {
+    type: 'string',
+    description: 'A geographic region name based on UN [Standard Country or Area Codes for Statistical Use (M49)](https://unstats.un.org/unsd/methodology/m49/).',
+    enum: [
+        'Northern Africa',
+        'Eastern Africa',
+        'Middle Africa',
+        'Southern Africa',
+        'Western Africa',
+        'Caribbean',
+        'Central America',
+        'South America',
+        'Northern America',
+        'Central Asia',
+        'Eastern Asia',
+        'South-eastern Asia',
+        'Southern Asia',
+        'Western Asia',
+        'Eastern Europe',
+        'Northern Europe',
+        'Southern Europe',
+        'Western Europe',
+        'Australia and New Zealand',
+        'Melanesia',
+        'Micronesia',
+        'Polynesia',
+    ],
+};
+const CountryCodeSchema = {
+    type: 'string',
+    description: 'A two-letter country code based on [ISO 3166-1 alpha-2](https://en.wikipedia.org/wiki/ISO_3166-1_alpha-2#Officially_assigned_code_elements).',
+};
+const StateCodeSchema = {
+    type: 'string',
+    description: 'A two-letter [US state code](https://www.faa.gov/air_traffic/publications/atpubs/cnt_html/appendix_a.html).',
+};
+const CityNameSchema = { type: 'string', description: 'A city name in English.' };
+const AsnCodeSchema = { type: 'integer', minimum: 1, description: 'An autonomous system number (ASN).' };
+const NetworkNameSchema = { type: 'string', description: 'A network name, such as "Google LLC" or "DigitalOcean, LLC".' };
+const TagsSchema = {
+    type: 'array',
+    description: 'An array of additional values to fine-tune probe selection:\n- Probes hosted in [AWS](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/using-regions-availability-zones.html#concepts-available-regions), [Google Cloud](https://cloud.google.com/compute/docs/regions-zones#available), [Azure](https://learn.microsoft.com/en-us/azure/reliability/regions-list), and [Oracle Cloud](https://docs.oracle.com/en-us/iaas/Content/General/Concepts/regions.htm) are automatically assigned the service region code. For example: `aws-eu-west-1`, `gcp-us-south1`, `azure-polandcentral`, and `oci-us-ashburn-1`. They are also assigned the provider name: `aws`, `gcp`, `azure`, or `oci`.\n- Probes are automatically assigned `datacenter-network` and `eyeball-network` tags to distinguish between datacenter and end-user locations.',
+    items: { type: 'string' },
+};
+const MeasurementLocationOptionSchema = {
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+        continent: ContinentCodeSchema,
+        region: RegionNameSchema,
+        country: CountryCodeSchema,
+        state: StateCodeSchema,
+        city: CityNameSchema,
+        asn: AsnCodeSchema,
+        network: NetworkNameSchema,
+        tags: TagsSchema,
+        magic: {
+            type: 'string',
+            description: 'Locations defined in a single string instead of the respective location properties.\nThe API performs fuzzy matching on the `country`, `city`, `state` (using `US-` prefix, e.g., `US-NY`), `continent`, `region`, `asn` (using `AS` prefix, e.g., `AS123`), `tags`, and `network` values.\nSupports full names, ISO codes (where applicable), and common aliases.\nMultiple conditions can be combined using the `+` character, which behaves as a logical `AND`.\n\nNote that in some cases, the names of cities, states, and countries, as well as the ISO codes of countries and continents, overlap. Additionally, city names are not unique across countries.\nWe recommend that you:\n - refer to US states via their full [ISO 3166-2](https://en.wikipedia.org/wiki/ISO_3166-2:US) codes, e.g., `US-NY`,\n - refer to cities in combination with their country or US state,\n - refer to continents by their name (not the two letter codes).',
+        },
+        limit: {
+            type: 'integer',
+            description: 'The maximum number of probes that should run the measurement in this location.\nNon-authenticated requests are limited to a maximum of 50 probes.\nThe result count might be lower if there aren\'t enough probes available in this location.\nMutually exclusive with the global `limit` property.',
+            minimum: 1,
+            maximum: 500,
+            default: 1,
+        },
+    },
+};
+const MeasurementLocationsSchema = {
+    oneOf: [
+        {
+            type: 'array',
+            description: 'An array of locations from which to run the measurement. Each object specifies a location using one or more keys, such as country, city, ASN, etc.',
+            items: MeasurementLocationOptionSchema,
+        },
+        {
+            type: 'string',
+            description: 'The `id` of a previous measurement whose probes you want to reuse.\nThe probes are returned in the same order as in the previous measurement.\nMeasurement type and options are not reused and need to be specified in the request.\nNote that this option only works for the lifetime of the original measurement\nand will result in a `422` response for expired or invalid `id` values.',
+        },
+    ],
+};
+const MeasurementLimitSchema = {
+    type: 'integer',
+    description: 'The maximum number of probes that should run the measurement.\nThe result count might be lower if there aren\'t enough probes available in the specified locations.\nMutually exclusive with the `limit` property that can be set for individual locations.\nNon-authenticated requests are limited to a maximum of 50 probes.',
+    minimum: 1,
+    maximum: 500,
+};
+const MeasurementOptionsSchema = {
+    description: 'Additional optional fields depending on the measurement `type`.',
+    anyOf: [
+        MeasurementPingOptionsSchema,
+        MeasurementTracerouteOptionsSchema,
+        MeasurementDnsOptionsSchema,
+        MeasurementMtrOptionsSchema,
+        MeasurementHttpOptionsSchema,
+    ],
+};
+const MeasurementRequestSchema = {
+    allOf: [
+        MeasurementOptionsConditionsSchema,
+        {
+            type: 'object',
+            additionalProperties: false,
+            required: ['type', 'target'],
+            properties: {
+                type: MeasurementTypeSchema,
+                target: MeasurementTargetSchema,
+                inProgressUpdates: {
+                    type: 'boolean',
+                    description: 'Indicates whether you want to get partial results while the measurement is still running:\n- If `true`, partial results are returned as soon as they are available, and you can present them to the user in real time. Note that only the first 5 tests from the `results` array will update in real time.\n- If `false`, the result of each test is updated only after the test finishes.',
+                    default: false,
+                },
+                locations: MeasurementLocationsSchema,
+                limit: { allOf: [MeasurementLimitSchema], default: 1 },
+                timeout: {
+                    type: 'integer',
+                    minimum: 5,
+                    maximum: 30,
+                    description: 'The probe-side wall-clock timeout for each test, in seconds. If omitted, the value is calculated based on the provided measurement options and can be up to 30 seconds.\nIn all cases, callers should allow at least 10 additional seconds for probe-to-API communication and API measurement finalization before triggering a client-side timeout.',
+                },
+                measurementOptions: MeasurementOptionsSchema,
+            },
+        },
+    ],
+};
+const MeasurementProbesCountSchema = {
+    type: 'integer',
+    description: 'The actual number of probes that performed the measurement tests.\nSmaller or equal to `limit`, depending on probe availability.',
+};
+const CreateMeasurementResponseSchema = {
+    description: 'Contains information about the newly created measurement.',
+    type: 'object',
+    required: ['id', 'probesCount'],
+    properties: {
+        id: {
+            type: 'string',
+            description: 'The measurement ID.\n> **Tip**: You can use the ID to create a new measurement request, reusing the same probes.',
+        },
+        probesCount: MeasurementProbesCountSchema,
+    },
+};
+const BaseTestStatusSchema = {
+    type: 'string',
+    description: 'The current test status. Any value other than `in-progress` is final.',
+};
+const FinishedTestStatusSchema = { allOf: [BaseTestStatusSchema, { const: 'finished' }] };
+const TestRawOutputSchema = {
+    type: 'string',
+    description: 'The raw output of the test. Can be presented to users but is not meant to be parsed by clients.\nPlease use the individual values provided in other fields for automated processing.',
+};
+const BaseFinishedTestResultSchema = {
+    type: 'object',
+    required: ['status', 'rawOutput'],
+    properties: { status: FinishedTestStatusSchema, rawOutput: TestRawOutputSchema },
+};
+const ResolvedAddressSchema = { type: ['string', 'null'], description: 'The resolved IP address of the `target`.' };
+const ResolvedHostnameSchema = { type: ['string', 'null'], description: 'The resolved hostname of the `target`.' };
+const NullableNumberSchema = { type: ['number', 'null'] };
+const StatsRttMinNullableSchema = { allOf: [NullableNumberSchema, { description: 'The lowest `rtt` value.' }] };
+const StatsRttAvgNullableSchema = { allOf: [NullableNumberSchema, { description: 'The average `rtt` value.' }] };
+const StatsRttMaxNullableSchema = { allOf: [NullableNumberSchema, { description: 'The highest `rtt` value.' }] };
+const StatsPacketsTotalSchema = { type: 'integer', description: 'The number of packets sent.' };
+const StatsPacketsRcvSchema = { type: 'integer', description: 'The number of received packets.' };
+const StatsPacketsDropSchema = { type: 'integer', description: 'The number of dropped packets (`total` - `rcv`).' };
+const StatsPacketsLossSchema = { type: 'number', description: 'The percentage of dropped packets.' };
+const TimingPacketRttSchema = { type: 'number', description: 'The round-trip time for this packet.' };
+const TimingPacketTtlSchema = { type: 'integer', description: 'The time-to-live value of this packet.' };
+const IcmpPingTimingSchema = {
+    type: 'object',
+    title: 'IcmpPingTiming',
+    required: ['rtt', 'ttl'],
+    properties: { rtt: TimingPacketRttSchema, ttl: TimingPacketTtlSchema },
+};
+const TcpPingTimingSchema = {
+    type: 'object',
+    title: 'TcpPingTiming',
+    required: ['rtt'],
+    properties: { rtt: TimingPacketRttSchema },
+};
+const FinishedPingTestResultSchema = {
+    title: 'FinishedPingTestResult',
+    description: 'Represents a `finished` ping test.',
+    allOf: [
+        BaseFinishedTestResultSchema,
+        {
+            type: 'object',
+            required: ['resolvedAddress', 'resolvedHostname', 'stats', 'timings'],
+            properties: {
+                resolvedAddress: ResolvedAddressSchema,
+                resolvedHostname: ResolvedHostnameSchema,
+                stats: {
+                    type: 'object',
+                    description: 'Summary `rtt` and packet loss statistics.\nAll times are in milliseconds.',
+                    required: ['min', 'avg', 'max', 'total', 'rcv', 'drop', 'loss'],
+                    properties: {
+                        min: StatsRttMinNullableSchema,
+                        avg: StatsRttAvgNullableSchema,
+                        max: StatsRttMaxNullableSchema,
+                        total: StatsPacketsTotalSchema,
+                        rcv: StatsPacketsRcvSchema,
+                        drop: StatsPacketsDropSchema,
+                        loss: StatsPacketsLossSchema,
+                    },
+                },
+                timings: {
+                    type: 'array',
+                    description: 'An array containing details for each packet.\nAll times are in milliseconds.',
+                    items: { anyOf: [IcmpPingTimingSchema, TcpPingTimingSchema] },
+                },
+            },
+        },
+    ],
+};
+const FinishedTracerouteTestResultSchema = {
+    title: 'FinishedTracerouteTestResult',
+    description: 'Represents a `finished` traceroute test.',
+    allOf: [
+        BaseFinishedTestResultSchema,
+        {
+            type: 'object',
+            required: ['resolvedAddress', 'resolvedHostname', 'hops'],
+            properties: {
+                resolvedAddress: ResolvedAddressSchema,
+                resolvedHostname: ResolvedHostnameSchema,
+                hops: {
+                    type: 'array',
+                    description: 'An array containing details about each hop.',
+                    items: {
+                        type: 'object',
+                        required: ['resolvedAddress', 'resolvedHostname', 'timings'],
+                        properties: {
+                            resolvedAddress: ResolvedAddressSchema,
+                            resolvedHostname: ResolvedHostnameSchema,
+                            timings: {
+                                type: 'array',
+                                description: 'An array containing details for each packet.\nAll times are in milliseconds.',
+                                items: { type: 'object', required: ['rtt'], properties: { rtt: TimingPacketRttSchema } },
+                            },
+                        },
+                    },
+                },
+            },
+        },
+    ],
+};
+const DnsStatusCodeSchema = {
+    type: 'integer',
+    description: 'The DNS [response code](https://www.iana.org/assignments/dns-parameters/dns-parameters.xhtml#table-dns-parameters-6).',
+};
+const DnsStatusCodeNameSchema = {
+    type: 'string',
+    description: 'The DNS [response code name](https://www.iana.org/assignments/dns-parameters/dns-parameters.xhtml#table-dns-parameters-6).',
+};
+const DnsTestAnswerSchema = {
+    type: 'object',
+    required: ['name', 'type', 'ttl', 'class', 'value'],
+    properties: {
+        name: { type: 'string', description: 'The record domain name.' },
+        type: { type: 'string', description: 'The record type.' },
+        ttl: { type: 'integer', description: 'The record time-to-live value in seconds.' },
+        class: { type: 'string', description: 'The record class.' },
+        value: { type: 'string', description: 'The record value.' },
+    },
+};
+const DnsTestHopResultSchema = {
+    type: 'object',
+    required: ['statusCode', 'statusCodeName', 'resolver', 'answers', 'timings'],
+    properties: {
+        statusCode: DnsStatusCodeSchema,
+        statusCodeName: DnsStatusCodeNameSchema,
+        resolver: { type: 'string', description: 'The hostname or IP of the resolver that answered the query.' },
+        answers: { type: 'array', description: 'An array of the received resource records.', items: DnsTestAnswerSchema },
+        timings: {
+            type: 'object',
+            description: 'Details about the query times.\nAll times are in milliseconds.',
+            required: ['total'],
+            properties: { total: { type: 'number', description: 'The total query time.' } },
+        },
+    },
+};
+const FinishedSimpleDnsTestResultSchema = {
+    title: 'FinishedSimpleDnsTestResult',
+    description: 'Represents a `finished` DNS test with `trace` disabled.',
+    allOf: [BaseFinishedTestResultSchema, DnsTestHopResultSchema],
+};
+const FinishedTraceDnsTestResultSchema = {
+    title: 'FinishedTraceDnsTestResult',
+    description: 'Represents a `finished` DNS test with `trace` enabled.',
+    allOf: [
+        BaseFinishedTestResultSchema,
+        {
+            type: 'object',
+            required: ['hops'],
+            properties: { hops: { type: 'array', description: 'An array containing details about each hop.', items: DnsTestHopResultSchema } },
+        },
+    ],
+};
+const FinishedDnsTestResultSchema = {
+    title: 'FinishedDnsTestResult',
+    anyOf: [FinishedSimpleDnsTestResultSchema, FinishedTraceDnsTestResultSchema],
+};
+const StatsStDevNullableSchema = { allOf: [NullableNumberSchema, { description: 'The standard deviation of the `rtt` values.' }] };
+const StatsJitterMinNullableSchema = { allOf: [NullableNumberSchema, { description: 'The lowest jitter value.' }] };
+const StatsJitterAvgNullableSchema = { allOf: [NullableNumberSchema, { description: 'The average jitter value.' }] };
+const StatsJitterMaxNullableSchema = { allOf: [NullableNumberSchema, { description: 'The highest jitter value.' }] };
+const FinishedMtrTestResultSchema = {
+    title: 'FinishedMtrTestResult',
+    description: 'Represents a `finished` MTR test.',
+    allOf: [
+        BaseFinishedTestResultSchema,
+        {
+            type: 'object',
+            required: ['resolvedAddress', 'resolvedHostname', 'hops'],
+            properties: {
+                resolvedAddress: ResolvedAddressSchema,
+                resolvedHostname: ResolvedHostnameSchema,
+                hops: {
+                    type: 'array',
+                    description: 'An array containing details about each hop.',
+                    items: {
+                        type: 'object',
+                        required: ['resolvedAddress', 'resolvedHostname', 'asn', 'timings', 'stats'],
+                        properties: {
+                            resolvedAddress: { allOf: [ResolvedAddressSchema, { description: 'The resolved IP address of this hop.' }] },
+                            resolvedHostname: { allOf: [ResolvedHostnameSchema, { description: 'The resolved hostname of this hop.' }] },
+                            asn: { type: 'array', description: 'An array containing the ASNs assigned to this hop.', items: { type: 'integer' } },
+                            stats: {
+                                type: 'object',
+                                description: 'Summary `rtt` and packet loss statistics.\nAll times are in milliseconds.',
+                                required: ['min', 'avg', 'max', 'stDev', 'jMin', 'jAvg', 'jMax', 'total', 'rcv', 'drop', 'loss'],
+                                properties: {
+                                    min: StatsRttMinNullableSchema,
+                                    avg: StatsRttAvgNullableSchema,
+                                    max: StatsRttMaxNullableSchema,
+                                    stDev: StatsStDevNullableSchema,
+                                    jMin: StatsJitterMinNullableSchema,
+                                    jAvg: StatsJitterAvgNullableSchema,
+                                    jMax: StatsJitterMaxNullableSchema,
+                                    total: StatsPacketsTotalSchema,
+                                    rcv: StatsPacketsRcvSchema,
+                                    drop: StatsPacketsDropSchema,
+                                    loss: StatsPacketsLossSchema,
+                                },
+                            },
+                            timings: {
+                                type: 'array',
+                                description: 'An array containing details for each packet.\nAll times are in milliseconds.',
+                                items: { type: 'object', required: ['rtt'], properties: { rtt: TimingPacketRttSchema } },
+                            },
+                        },
+                    },
+                },
+            },
+        },
+    ],
+};
+const HttpStatusCodeSchema = { type: 'integer', description: 'The HTTP response status code.' };
+const HttpStatusCodeNameSchema = { type: 'string', description: 'The HTTP response status code name.' };
+const TimingHttpTotalSchema = { type: 'integer', description: 'The total HTTP request time.' };
+const NullableIntegerSchema = { type: ['integer', 'null'] };
+const TimingHttpDnsNullableSchema = {
+    allOf: [
+        NullableIntegerSchema,
+        { description: 'The time required to perform the DNS lookup, or `null` when the target is an IP address and no lookup is performed.' },
+    ],
+};
+const TimingHttpTcpSchema = {
+    type: 'integer',
+    description: 'The time from performing the DNS lookup to establishing the TCP connection.',
+};
+const TimingHttpTlsNullableSchema = {
+    allOf: [
+        NullableIntegerSchema,
+        { description: 'The time from establishing the TCP connection to establishing the TLS session, or `null` for plain HTTP requests.' },
+    ],
+};
+const TimingHttpFirstByteSchema = {
+    type: 'integer',
+    description: 'The time from establishing the TCP/TLS connection to the first response byte.',
+};
+const TimingHttpDownloadSchema = {
+    type: 'integer',
+    description: 'The time from the first response byte to downloading the entire response.',
+};
+const TlsCertificateSubjectSchema = {
+    type: 'object',
+    description: 'Information about the certificate subject.',
+    properties: {
+        CN: { type: 'string', description: 'The subject\'s common name.' },
+        alt: { type: 'string', description: 'The subject\'s alternative names.' },
+    },
+};
+const TlsCertificateIssuerSchema = {
+    type: 'object',
+    description: 'Information about the certificate issuer.',
+    properties: {
+        C: { type: 'string', description: 'The issuer\'s country.' },
+        O: { type: 'string', description: 'The issuer\'s organization.' },
+        CN: { type: 'string', description: 'The issuer\'s common name.' },
+    },
+};
+const TlsKeyTypeSchema = {
+    type: ['string', 'null'],
+    enum: ['RSA', 'EC', null],
+    description: 'The type of the used key, or `null` for unrecognized types.',
+};
+const TlsCertificateSchema = {
+    type: 'object',
+    title: 'TlsCertificate',
+    required: [
+        'authorized',
+        'protocol',
+        'cipherName',
+        'createdAt',
+        'expiresAt',
+        'subject',
+        'issuer',
+        'keyType',
+        'keyBits',
+        'serialNumber',
+        'fingerprint256',
+        'publicKey',
+    ],
+    properties: {
+        protocol: { type: 'string', description: 'The negotiated SSL/TLS protocol version.' },
+        cipherName: { type: 'string', description: 'The OpenSSL name of the cipher suite.' },
+        authorized: { type: 'boolean', description: 'Indicates whether a trusted authority signed the certificate.' },
+        error: { type: 'string', description: 'The reason for rejecting the certificate if `authorized` is `false`.' },
+        createdAt: { type: 'string', description: 'The creation date and time of the certificate.', format: 'date-time' },
+        expiresAt: { type: 'string', description: 'The expiration date and time of the certificate.', format: 'date-time' },
+        subject: TlsCertificateSubjectSchema,
+        issuer: TlsCertificateIssuerSchema,
+        keyType: TlsKeyTypeSchema,
+        keyBits: { type: ['integer', 'null'], description: 'The size of the used key, or `null` for unrecognized types.' },
+        serialNumber: { type: 'string', description: 'The certificate serial number as a : separated HEX string.' },
+        fingerprint256: { type: 'string', description: 'The SHA-256 digest of the DER-encoded certificate as a : separated HEX string.' },
+        publicKey: { type: ['string', 'null'], description: 'The public key as a : separated HEX string, or `null` for unrecognized types.' },
+    },
+};
+const FinishedHttpTestResultSchema = {
+    title: 'FinishedHttpTestResult',
+    description: 'Represents a `finished` HTTP test.',
+    allOf: [
+        BaseFinishedTestResultSchema,
+        {
+            type: 'object',
+            required: ['rawHeaders', 'rawBody', 'truncated', 'headers', 'resolvedAddress', 'statusCode', 'statusCodeName', 'timings', 'tls'],
+            properties: {
+                rawHeaders: { type: 'string', description: 'The raw HTTP response headers.' },
+                rawBody: {
+                    type: ['string', 'null'],
+                    description: 'The raw HTTP response body or `null` if there was no body in response.\nNote that only the first 10 kb are returned.',
+                },
+                truncated: {
+                    type: 'boolean',
+                    description: 'Indicates whether the `rawHeaders` or `rawBody` value was truncated due to being too big.',
+                },
+                headers: {
+                    type: 'object',
+                    description: 'The HTTP response headers. The value may be an array of strings for headers with multiple values, e.g., `Set-Cookie`.',
+                    additionalProperties: { oneOf: [{ type: 'string' }, { type: 'array', items: { type: 'string' } }] },
+                },
+                statusCode: HttpStatusCodeSchema,
+                statusCodeName: HttpStatusCodeNameSchema,
+                resolvedAddress: ResolvedAddressSchema,
+                timings: {
+                    type: 'object',
+                    description: 'Details about the HTTP request times.\nAll times are in milliseconds.',
+                    required: ['total', 'dns', 'tcp', 'tls', 'firstByte', 'download'],
+                    properties: {
+                        total: TimingHttpTotalSchema,
+                        dns: TimingHttpDnsNullableSchema,
+                        tcp: TimingHttpTcpSchema,
+                        tls: TimingHttpTlsNullableSchema,
+                        firstByte: TimingHttpFirstByteSchema,
+                        download: TimingHttpDownloadSchema,
+                    },
+                },
+                tls: {
+                    description: 'Information about the TLS certificate or `null` if no TLS certificate is available.',
+                    oneOf: [TlsCertificateSchema, { type: 'null' }],
+                },
+            },
+        },
+    ],
+};
+const MeasurementResultsConditionsSchema = {
+    allOf: [
+        {
+            if: { type: 'object', properties: { type: { const: 'ping' } } },
+            then: {
+                type: 'object',
+                properties: {
+                    results: {
+                        type: 'array',
+                        items: {
+                            type: 'object',
+                            properties: {
+                                result: {
+                                    type: 'object',
+                                    if: { required: ['status'], properties: { status: { const: 'finished' } } },
+                                    then: FinishedPingTestResultSchema,
+                                },
+                            },
+                        },
+                    },
+                },
+            },
+        },
+        {
+            if: { type: 'object', properties: { type: { const: 'traceroute' } } },
+            then: {
+                type: 'object',
+                properties: {
+                    results: {
+                        type: 'array',
+                        items: {
+                            type: 'object',
+                            properties: {
+                                result: {
+                                    type: 'object',
+                                    if: { required: ['status'], properties: { status: { const: 'finished' } } },
+                                    then: FinishedTracerouteTestResultSchema,
+                                },
+                            },
+                        },
+                    },
+                },
+            },
+        },
+        {
+            if: { type: 'object', properties: { type: { const: 'dns' } } },
+            then: {
+                type: 'object',
+                properties: {
+                    results: {
+                        type: 'array',
+                        items: {
+                            type: 'object',
+                            properties: {
+                                result: {
+                                    type: 'object',
+                                    if: { required: ['status'], properties: { status: { const: 'finished' } } },
+                                    then: FinishedDnsTestResultSchema,
+                                },
+                            },
+                        },
+                    },
+                },
+            },
+        },
+        {
+            if: { type: 'object', properties: { type: { const: 'mtr' } } },
+            then: {
+                type: 'object',
+                properties: {
+                    results: {
+                        type: 'array',
+                        items: {
+                            type: 'object',
+                            properties: {
+                                result: {
+                                    type: 'object',
+                                    if: { required: ['status'], properties: { status: { const: 'finished' } } },
+                                    then: FinishedMtrTestResultSchema,
+                                },
+                            },
+                        },
+                    },
+                },
+            },
+        },
+        {
+            if: { type: 'object', properties: { type: { const: 'http' } } },
+            then: {
+                type: 'object',
+                properties: {
+                    results: {
+                        type: 'array',
+                        items: {
+                            type: 'object',
+                            properties: {
+                                result: {
+                                    type: 'object',
+                                    if: { required: ['status'], properties: { status: { const: 'finished' } } },
+                                    then: FinishedHttpTestResultSchema,
+                                },
+                            },
+                        },
+                    },
+                },
+            },
+        },
+    ],
+};
+const MeasurementStatusSchema = {
+    type: 'string',
+    description: 'The current measurement status. Any value other than `in-progress` is final.',
+    enum: ['in-progress', 'finished'],
+};
+const LatitudeSchema = { type: 'number', description: 'The latitude of probe location.' };
+const LongitudeSchema = { type: 'number', description: 'The longitude of probe location.' };
+const ProbeLocationSchema = {
+    type: 'object',
+    description: 'The probe location information.',
+    required: ['continent', 'region', 'country', 'state', 'city', 'asn', 'network', 'latitude', 'longitude'],
+    properties: {
+        continent: ContinentCodeSchema,
+        region: RegionNameSchema,
+        country: CountryCodeSchema,
+        state: { anyOf: [StateCodeSchema, { type: 'null' }] },
+        city: CityNameSchema,
+        asn: AsnCodeSchema,
+        network: NetworkNameSchema,
+        latitude: LatitudeSchema,
+        longitude: LongitudeSchema,
+    },
+};
+const ProbeResolverSchema = {
+    anyOf: [
+        { type: 'string', format: 'ipv4', description: 'The IPv4 address of the resolver.' },
+        { type: 'string', format: 'ipv6', description: 'EXPERIMENTAL: The IPv6 address of the resolver.' },
+        { type: 'string', const: 'private', description: 'Indicates that the resolver points to a private IP address.' },
+    ],
+};
+const ProbeResolversSchema = {
+    type: 'array',
+    description: 'An array of the default resolvers configured on the probe.',
+    items: ProbeResolverSchema,
+};
+const InProgressTestStatusSchema = { allOf: [BaseTestStatusSchema, { const: 'in-progress' }] };
+const InProgressTestResultSchema = {
+    type: 'object',
+    title: 'InProgressTestResult',
+    description: 'Represents an `in-progress` test where most fields are not yet available.',
+    required: ['status', 'rawOutput'],
+    properties: { status: InProgressTestStatusSchema, rawOutput: TestRawOutputSchema },
+};
+const FailedTestStatusSchema = { allOf: [BaseTestStatusSchema, { const: 'failed' }] };
+const FailureSourceSchema = {
+    type: 'string',
+    enum: ['target', 'resolver', 'internal'],
+    description: 'EXPERIMENTAL: The most likely source of the failure:\n - `target` covers the target and its network path, including misconfigured DNS records and timeouts,\n - `resolver` covers failures communicating with or receiving an unusable response from the DNS resolver,\n - `internal` covers Globalping probe and API failures.\nThe exact source cannot always be determined reliably, so this field is a best-effort classification.',
+};
+const FailedTestResultSchema = {
+    type: 'object',
+    title: 'FailedTestResult',
+    description: 'Represents a `failed` test where most fields are not available.',
+    required: ['status', 'rawOutput'],
+    properties: { status: FailedTestStatusSchema, failureSource: FailureSourceSchema, rawOutput: TestRawOutputSchema },
+};
+const OfflineTestStatusSchema = { allOf: [BaseTestStatusSchema, { const: 'offline' }] };
+const OfflineTestResultSchema = {
+    type: 'object',
+    title: 'OfflineTestResult',
+    description: 'Represents an `offline` test where the requested probe was not available to run the test and most fields are not available.\nOnly possible when you pass the `id` of a previous measurement in the `locations` field.',
+    required: ['status', 'rawOutput'],
+    properties: { status: OfflineTestStatusSchema, rawOutput: TestRawOutputSchema },
+};
+const TestResultSchema = {
+    anyOf: [
+        InProgressTestResultSchema,
+        FailedTestResultSchema,
+        OfflineTestResultSchema,
+        FinishedPingTestResultSchema,
+        FinishedTracerouteTestResultSchema,
+        FinishedDnsTestResultSchema,
+        FinishedMtrTestResultSchema,
+        FinishedHttpTestResultSchema,
+    ],
+};
+const MeasurementResultItemSchema = {
+    type: 'object',
+    required: ['probe', 'result'],
+    properties: {
+        probe: {
+            allOf: [
+                ProbeLocationSchema,
+                {
+                    type: 'object',
+                    description: 'Information about the probe that performed this test, such as its location, tags, and resolvers.',
+                    required: ['tags', 'resolvers'],
+                    properties: { tags: TagsSchema, resolvers: ProbeResolversSchema },
+                },
+            ],
+        },
+        result: TestResultSchema,
+    },
+};
+const MeasurementResponseSchema = {
+    allOf: [
+        MeasurementOptionsConditionsSchema,
+        MeasurementResultsConditionsSchema,
+        {
+            type: 'object',
+            required: ['id', 'type', 'status', 'createdAt', 'updatedAt', 'target', 'probesCount', 'results'],
+            properties: {
+                id: { type: 'string', description: 'The measurement ID.' },
+                type: MeasurementTypeSchema,
+                target: MeasurementTargetSchema,
+                status: MeasurementStatusSchema,
+                createdAt: { type: 'string', format: 'date-time', description: 'The date and time when the measurement was created.' },
+                updatedAt: { type: 'string', format: 'date-time', description: 'The date and time when the measurement was last updated.' },
+                probesCount: MeasurementProbesCountSchema,
+                locations: {
+                    type: 'array',
+                    description: 'The locations you specified when creating the measurement.\nIf you passed in an `id` of a previous measurement, the value will be filled in from that measurement.',
+                    items: MeasurementLocationOptionSchema,
+                },
+                limit: {
+                    allOf: [
+                        MeasurementLimitSchema,
+                        { description: 'The limit you specified when creating the measurement if different from the default value.' },
+                    ],
+                },
+                timeout: {
+                    type: 'integer',
+                    minimum: 5,
+                    maximum: 30,
+                    description: 'The probe-side wall-clock timeout for each test, in seconds, if different from the calculated value.',
+                },
+                measurementOptions: {
+                    allOf: [
+                        MeasurementOptionsSchema,
+                        { description: 'The options you specified when creating the measurement if different from the default.' },
+                    ],
+                },
+                results: { type: 'array', description: 'An array containing the measurement results.', items: MeasurementResultItemSchema },
+            },
+        },
+    ],
+};
+const ProbeSchema = {
+    type: 'object',
+    required: ['version', 'location', 'tags', 'resolvers'],
+    properties: {
+        version: { type: 'string', description: 'The probe version.' },
+        location: ProbeLocationSchema,
+        tags: TagsSchema,
+        resolvers: ProbeResolversSchema,
+    },
+};
+const ProbesSchema = { type: 'array', items: ProbeSchema };
+const RateLimitTypeSchema = { type: 'string', description: 'Type of the rate limit.', enum: ['ip', 'user'] };
+const RateLimitDetailsSchema = {
+    type: 'object',
+    required: ['type', 'limit', 'remaining', 'reset'],
+    properties: {
+        type: RateLimitTypeSchema,
+        limit: { type: 'integer', description: 'The number of rate limit points available in a given time window.' },
+        remaining: { type: 'integer', description: 'The number of rate limit points remaining in the current time window.' },
+        reset: { type: 'integer', description: 'The number of seconds until the limit resets.' },
+    },
+};
+const LimitsSchema = {
+    type: 'object',
+    required: ['rateLimit'],
+    properties: {
+        rateLimit: {
+            type: 'object',
+            description: 'Object containing rate limits information.',
+            required: ['measurements'],
+            properties: {
+                measurements: {
+                    type: 'object',
+                    description: 'Measurements rate limits.',
+                    required: ['create'],
+                    properties: { create: { allOf: [RateLimitDetailsSchema, { description: 'Rate limit for creating measurements.' }] } },
+                },
+            },
+        },
+        credits: {
+            type: 'object',
+            description: 'Object containing credits information (only for authenticated requests).',
+            properties: { remaining: { type: 'integer', description: 'The number of user\'s remaining credits.' } },
+        },
+    },
+};
+
 exports.ApiError = ApiError;
 exports.ContinentCode = ContinentCode;
+exports.CreateMeasurementResponseSchema = CreateMeasurementResponseSchema;
 exports.DnsProtocol = DnsProtocol;
 exports.DnsQueryType = DnsQueryType;
+exports.FailureSource = FailureSource;
 exports.Globalping = Globalping;
 exports.HttpError = HttpError;
 exports.HttpProtocol = HttpProtocol;
 exports.HttpRequestMethod = HttpRequestMethod;
 exports.IpVersion = IpVersion;
+exports.LimitsSchema = LimitsSchema;
+exports.MeasurementDnsOptionsSchema = MeasurementDnsOptionsSchema;
+exports.MeasurementHttpOptionsSchema = MeasurementHttpOptionsSchema;
+exports.MeasurementMtrOptionsSchema = MeasurementMtrOptionsSchema;
+exports.MeasurementPingOptionsSchema = MeasurementPingOptionsSchema;
+exports.MeasurementRequestSchema = MeasurementRequestSchema;
+exports.MeasurementResponseSchema = MeasurementResponseSchema;
 exports.MeasurementStatus = MeasurementStatus;
+exports.MeasurementTracerouteOptionsSchema = MeasurementTracerouteOptionsSchema;
 exports.MeasurementType = MeasurementType;
 exports.MtrProtocol = MtrProtocol;
+exports.PingProtocol = PingProtocol;
+exports.ProbesSchema = ProbesSchema;
 exports.RateLimitType = RateLimitType;
 exports.RegionName = RegionName;
 exports.TlsKeyType = TlsKeyType;

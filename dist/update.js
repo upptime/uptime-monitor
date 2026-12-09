@@ -26,6 +26,7 @@ const slug_1 = require("./helpers/slug");
 const ssl_date_checker_1 = require("./ssl-date-checker");
 const summary_1 = require("./summary");
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const describeSiteTestResult = (test) => test ? `appears ${test.status} (HTTP ${test.result.httpCode})` : "check was inconclusive";
 /**
  * Get a human-readable time difference between from now
  * @param startTime - Starting time
@@ -134,6 +135,20 @@ function getStatusFromCertificateExpiresAt(expiresAt) {
         return "up";
     }
     return "down";
+}
+/**
+ * Get the result of a Globalping test that did not finish
+ * Returns `null` when the test says nothing about the site: the probe was offline,
+ * or the probe itself or its DNS resolver failed. A failure without a source counts as down.
+ */
+function getUnfinishedGlobalpingTestResult(result) {
+    const failureSource = result.status === "failed" ? result.failureSource : undefined;
+    if (result.status === "offline" || failureSource === "internal" || failureSource === "resolver") {
+        console.log("Ignoring inconclusive Globalping result:", failureSource ? `${failureSource} failure` : "probe offline");
+        return null;
+    }
+    console.log("Globalping measurement failed:", failureSource ? `${failureSource} failure` : "failure without a source");
+    return { result: { httpCode: 0 }, responseTime: "0", status: "down" };
 }
 const stringifyGlobalpingErrorData = (data) => {
     if (typeof data === "string")
@@ -245,6 +260,7 @@ const update = async (shouldCommit = false) => {
         console.log("Current status", slug, currentStatus, startTime);
         /**
          * Check whether the site is online
+         * Returns `null` when the check was inconclusive and says nothing about the site
          */
         const performTestOnce = async () => {
             // globalping
@@ -297,8 +313,7 @@ const update = async (shouldCommit = false) => {
                         if (measurement.ok) {
                             const result = measurement.data.results[0].result;
                             if (result.status === "failed" || result.status === "offline") {
-                                console.log("Globalping ping measurement failed:", result.status);
-                                return { result: { httpCode: 0 }, responseTime: "0", status: "down" };
+                                return getUnfinishedGlobalpingTestResult(result);
                             }
                             const finishedResult = result;
                             const responseTime = finishedResult.stats.avg || 0;
@@ -356,8 +371,7 @@ const update = async (shouldCommit = false) => {
                         if (measurement.ok) {
                             const result = measurement.data.results[0].result;
                             if (result.status === "failed" || result.status === "offline") {
-                                console.log("Globalping HTTP measurement failed:", result.status);
-                                return { result: { httpCode: 0 }, responseTime: "0", status: "down" };
+                                return getUnfinishedGlobalpingTestResult(result);
                             }
                             const finishedResult = result;
                             if (site.check === "ssl") {
@@ -580,45 +594,43 @@ const update = async (shouldCommit = false) => {
                 return { result, responseTime: responseTime.toFixed(0), status };
             }
         };
-        let { result, responseTime, status } = await performTestOnce();
+        let test = await performTestOnce();
         /**
-         * If the site is down or degraded, we perform the test 2 more times
-         * to make sure that it's not a false alarm. Each retry waits
-         * progressively longer to allow transient issues to resolve.
+         * If the site is down or degraded, or the check was inconclusive, we perform
+         * the test 2 more times to make sure that it's not a false alarm. Each retry
+         * waits progressively longer to allow transient issues to resolve.
+         * An inconclusive retry keeps the previous result.
          *
          * Bug fix: previously `wait()` was called without `await`, so the
          * delays were never actually applied and retries fired immediately.
          * See: https://github.com/upptime/upptime/issues/171
          */
-        if (status === "down" || status === "degraded") {
-            console.log(`Site ${site.name} appears ${status} (HTTP ${result.httpCode}), retrying after 2s...`);
+        if (test?.status !== "up") {
+            console.log(`Site ${site.name} ${describeSiteTestResult(test)}, retrying after 2s...`);
             await wait(2000);
             const secondTry = await performTestOnce();
-            if (secondTry.status === "up") {
-                console.log(`Site ${site.name} recovered on second attempt`);
-                result = secondTry.result;
-                responseTime = secondTry.responseTime;
-                status = secondTry.status;
+            test = secondTry ?? test;
+            if (test?.status === "up") {
+                console.log(`Site ${site.name} is up on second attempt`);
             }
             else {
-                console.log(`Site ${site.name} still ${secondTry.status} on second attempt (HTTP ${secondTry.result.httpCode}), retrying after 10s...`);
+                console.log(`Site ${site.name} ${describeSiteTestResult(secondTry)} on second attempt, retrying after 10s...`);
                 await wait(10000);
                 const thirdTry = await performTestOnce();
-                if (thirdTry.status === "up") {
-                    console.log(`Site ${site.name} recovered on third attempt`);
-                    result = thirdTry.result;
-                    responseTime = thirdTry.responseTime;
-                    status = thirdTry.status;
+                test = thirdTry ?? test;
+                if (test?.status === "up") {
+                    console.log(`Site ${site.name} is up on third attempt`);
                 }
                 else {
-                    console.log(`Site ${site.name} confirmed ${thirdTry.status} after 3 attempts (HTTP ${thirdTry.result.httpCode})`);
-                    // Use the last attempt's result as it's the most recent
-                    result = thirdTry.result;
-                    responseTime = thirdTry.responseTime;
-                    status = thirdTry.status;
+                    console.log(`Site ${site.name} ${describeSiteTestResult(thirdTry)} on third attempt`);
                 }
             }
         }
+        if (!test) {
+            console.log(`Skipping ${site.name}, no conclusive result after 3 attempts`);
+            continue;
+        }
+        const { result, responseTime, status } = test;
         try {
             if (shouldCommit || currentStatus !== status) {
                 await (0, fs_extra_1.writeFile)((0, path_1.join)(".", "history", `${slug}.yml`), `url: ${site.url}
