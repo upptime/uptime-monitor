@@ -53,7 +53,7 @@
     "axios": "^1.20.0",
     "dayjs": "^1.10.4",
     "fs-extra": "^9.1.0",
-    "globalping": "^0.1.1",
+    "globalping": "^0.5.0",
     "js-yaml": "^5.4.1",
     "node-libcurl": "^5.0.2",
     "nodemailer": "^10.0.9",
