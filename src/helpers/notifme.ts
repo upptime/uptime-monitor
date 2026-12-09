@@ -512,4 +512,37 @@ export const sendNotification = async (message: string) => {
     }
     console.log("Finished sending Gotify");
   }
+  if (
+    getSecret("NOTIFICATION_TASKADE") &&
+    getSecret("NOTIFICATION_TASKADE_TOKEN") &&
+    getSecret("NOTIFICATION_TASKADE_PROJECT_ID")
+  ) {
+    console.log("Sending Taskade");
+    try {
+      await axios.post(
+        `https://www.taskade.com/api/v1/projects/${encodeURIComponent(
+          getSecret("NOTIFICATION_TASKADE_PROJECT_ID") as string
+        )}/tasks/`,
+        {
+          tasks: [
+            {
+              contentType: "text/markdown",
+              // The Taskade API accepts at most 2,000 characters for each task
+              content: message.slice(0, 2000),
+              placement: "afterbegin",
+            },
+          ],
+        },
+        {
+          headers: {
+            Authorization: `Bearer ${getSecret("NOTIFICATION_TASKADE_TOKEN")}`,
+          },
+        }
+      );
+      console.log("Success Taskade");
+    } catch (error) {
+      logNotificationError("Taskade", error);
+    }
+    console.log("Finished sending Taskade");
+  }
 };

@@ -245,3 +245,86 @@ describe("Microsoft Teams notifications", () => {
     });
   });
 });
+
+describe("Taskade notifications", () => {
+  it("creates a task at the top of the chosen Taskade project", async () => {
+    const { axios, sendNotification } = loadNotifme({
+      NOTIFICATION_TASKADE: "true",
+      NOTIFICATION_TASKADE_TOKEN: "taskade-token",
+      NOTIFICATION_TASKADE_PROJECT_ID: "abc123XYZ",
+    });
+
+    await sendNotification("🟥 My Site (https://example.com/) is **down** : https://github.com/o/r/issues/1");
+
+    expect(axios.post).toHaveBeenCalledWith(
+      "https://www.taskade.com/api/v1/projects/abc123XYZ/tasks/",
+      {
+        tasks: [
+          {
+            contentType: "text/markdown",
+            content: "🟥 My Site (https://example.com/) is **down** : https://github.com/o/r/issues/1",
+            placement: "afterbegin",
+          },
+        ],
+      },
+      {
+        headers: {
+          Authorization: "Bearer taskade-token",
+        },
+      }
+    );
+  });
+
+  it("keeps the task within the 2,000 character limit of the Taskade API", async () => {
+    const { axios, sendNotification } = loadNotifme({
+      NOTIFICATION_TASKADE: "true",
+      NOTIFICATION_TASKADE_TOKEN: "taskade-token",
+      NOTIFICATION_TASKADE_PROJECT_ID: "abc123XYZ",
+    });
+
+    await sendNotification("x".repeat(2500));
+
+    const body = axios.post.mock.calls[0][1] as { tasks: { content: string }[] };
+    expect(body.tasks[0].content).toHaveLength(2000);
+  });
+
+  it("does not send without a token and a project ID", async () => {
+    const { axios, sendNotification } = loadNotifme({
+      NOTIFICATION_TASKADE: "true",
+      NOTIFICATION_TASKADE_TOKEN: "taskade-token",
+    });
+
+    await sendNotification("🟥 My Site is **down**");
+
+    expect(axios.post).not.toHaveBeenCalled();
+  });
+
+  it("logs the Taskade API error message without the token", async () => {
+    const { axios, sendNotification } = loadNotifme({
+      NOTIFICATION_TASKADE: "true",
+      NOTIFICATION_TASKADE_TOKEN: "taskade-token",
+      NOTIFICATION_TASKADE_PROJECT_ID: "abc123XYZ",
+    });
+    axios.post.mockRejectedValueOnce({
+      message: "Request failed with status code 404",
+      response: {
+        status: 404,
+        data: { ok: false, message: "Document not found" },
+      },
+      config: {
+        headers: { Authorization: "Bearer taskade-token" },
+      },
+    });
+    const consoleSpy = jest.spyOn(console, "log").mockImplementation(() => undefined);
+
+    await sendNotification("🟥 My Site is **down**");
+
+    const logged = consoleSpy.mock.calls.map((call) => call.join("\n")).join("\n");
+    expect(logged).toContain(
+      "Error sending Taskade: Request failed with status code 404 (Document not found)"
+    );
+    expect(logged).not.toContain("Success Taskade");
+    expect(logged).not.toContain("taskade-token");
+    consoleSpy.mockRestore();
+  });
+});
