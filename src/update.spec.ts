@@ -945,6 +945,56 @@ describe("update globalping handling", () => {
     });
   });
 
+  describe("control host", () => {
+    const unreachable = { results: [{ seq: 0, time: undefined, err: new Error("Request timeout") }] };
+    const reachable = { avg: 12, results: [{ seq: 0, time: 12 }] };
+    const pingsTo = (address: string) =>
+      (ping as jest.Mock).mock.calls.filter(([options]) => options.address === address);
+
+    beforeEach(() => {
+      (getConfig as jest.Mock).mockResolvedValue({
+        owner: "owner",
+        repo: "repo",
+        sites: [
+          {
+            name: "MX",
+            url: "10.0.0.10",
+            check: "tcp-ping",
+            port: 25,
+            maxRetries: 1,
+            controlUrl: "10.0.0.20",
+          },
+        ],
+        assignees: [],
+        workflowSchedule: {},
+      });
+    });
+
+    it("skips a tcp-ping site when the control host is unreachable on the same port", async () => {
+      (ping as jest.Mock).mockResolvedValue(unreachable);
+
+      await update(true);
+
+      expect(pingsTo("10.0.0.10")).toHaveLength(3);
+      expect(pingsTo("10.0.0.20")).toEqual([[{ address: "10.0.0.20", attempts: 3, port: 25 }]]);
+      expect(existsSync(join(testCwd, "history", "mx.yml"))).toBe(false);
+      expect(commit).not.toHaveBeenCalled();
+      expect(issueApi.create).not.toHaveBeenCalled();
+    }, 20000);
+
+    it("records a tcp-ping site as down when the control host is reachable", async () => {
+      (ping as jest.Mock).mockImplementation(async ({ address }) =>
+        address === "10.0.0.20" ? reachable : unreachable
+      );
+
+      await update(true);
+
+      expect(pingsTo("10.0.0.20")).toHaveLength(1);
+      expect(readFileSync(join(testCwd, "history", "mx.yml"), "utf8")).toContain("status: down");
+      expect(issueApi.create).toHaveBeenCalledTimes(1);
+    }, 20000);
+  });
+
   describe("tcp check", () => {
     let server: Server;
     const sockets: Socket[] = [];
@@ -1062,6 +1112,20 @@ describe("update globalping handling", () => {
       await update(true);
 
       expect(history()).toContain("status: down");
+    }, 20000);
+
+    it("skips the site when the control host is unreachable on the same port", async () => {
+      const port = await listen(() => undefined);
+      await new Promise((resolve) => server.close(resolve));
+      useTcpSite(port, { controlUrl: "10.0.0.20" });
+      (ping as jest.Mock).mockResolvedValue({
+        results: [{ seq: 0, time: undefined, err: new Error("Request timeout") }],
+      });
+
+      await update(true);
+
+      expect(existsSync(join(testCwd, "history", "gateway.yml"))).toBe(false);
+      expect(commit).not.toHaveBeenCalled();
     }, 20000);
 
     it("fails the action when the regex is not valid", async () => {
