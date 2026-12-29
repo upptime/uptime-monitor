@@ -1,6 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.curl = void 0;
+exports.curl = exports.splitHeadersFromBody = void 0;
 const node_libcurl_1 = require("node-libcurl");
 const environment_1 = require("./environment");
 /** Default maximum number of retries for transient curl errors (HTTP 0) */
@@ -39,6 +39,23 @@ function isTransientError(error) {
  * Sleep for a given number of milliseconds.
  */
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+/**
+ * Split libcurl raw response into its headers and its body
+ *
+ * HEADER is enabled, so the data the write callback receives starts with the
+ * status line and the response headers, followed by a blank line and then the body.
+ * Body rules (text and regex checks) are documented to apply to the response body,
+ * so the headers are removed before the data is returned.
+ */
+const splitHeadersFromBody = (data) => {
+    // libcurl keeps the header block, ending with a blank line, in the data the write
+    // callback receives (the status line may go to its header callback instead), so the
+    // body is everything after that blank line.
+    const blankLine = /\r?\n\r?\n/;
+    const match = blankLine.exec(data);
+    return match ? data.slice(match.index + match[0].length) : data;
+};
+exports.splitHeadersFromBody = splitHeadersFromBody;
 /**
  * Perform a single curl request for the given site configuration.
  * Returns the HTTP status code, total time, and response body.
@@ -106,7 +123,9 @@ const curlOnce = (site) => new Promise((resolve) => {
             return resolve({ httpCode, totalTime, data });
         }
         curlHandle.close();
-        return resolve({ httpCode, totalTime, data });
+        // HEADER is enabled above so redirect handling and HEAD requests behave, but a
+        // response-body rule must not see the status line and response headers.
+        return resolve({ httpCode, totalTime, data: (0, exports.splitHeadersFromBody)(data) });
     });
     curlHandle.perform();
 });

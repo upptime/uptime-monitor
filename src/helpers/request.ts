@@ -46,6 +46,23 @@ function isTransientError(error: Error | string): boolean {
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
+ * Split libcurl raw response into its headers and its body
+ *
+ * HEADER is enabled, so the data the write callback receives starts with the
+ * status line and the response headers, followed by a blank line and then the body.
+ * Body rules (text and regex checks) are documented to apply to the response body,
+ * so the headers are removed before the data is returned.
+ */
+export const splitHeadersFromBody = (data: string): string => {
+  // libcurl keeps the header block, ending with a blank line, in the data the write
+  // callback receives (the status line may go to its header callback instead), so the
+  // body is everything after that blank line.
+  const blankLine = /\r?\n\r?\n/;
+  const match = blankLine.exec(data);
+  return match ? data.slice(match.index + match[0].length) : data;
+};
+
+/**
  * Perform a single curl request for the given site configuration.
  * Returns the HTTP status code, total time, and response body.
  */
@@ -116,7 +133,9 @@ const curlOnce = (
         return resolve({ httpCode, totalTime, data });
       }
       curlHandle.close();
-      return resolve({ httpCode, totalTime, data });
+      // HEADER is enabled above so redirect handling and HEAD requests behave, but a
+      // response-body rule must not see the status line and response headers.
+      return resolve({ httpCode, totalTime, data: splitHeadersFromBody(data) });
     });
     curlHandle.perform();
   });
