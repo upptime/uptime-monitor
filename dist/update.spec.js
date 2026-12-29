@@ -1,6 +1,7 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 const fs_1 = require("fs");
+const http_1 = require("http");
 const net_1 = require("net");
 const os_1 = require("os");
 const path_1 = require("path");
@@ -917,6 +918,41 @@ describe("update globalping handling", () => {
             await expect(update(true)).rejects.toThrow(SyntaxError);
             expect(commit).not.toHaveBeenCalled();
         });
+    });
+    describe("http body rules", () => {
+        let server;
+        let body;
+        const listen = (responseBody) => new Promise((resolve) => {
+            body = responseBody;
+            server = (0, http_1.createServer)((_req, res) => {
+                res.writeHead(200, { "X-Upptime-Test": "header-sentinel", "Content-Type": "text/plain" });
+                res.end(body);
+            });
+            server.listen(0, "127.0.0.1", () => resolve(`http://127.0.0.1:${server.address().port}/health`));
+        });
+        const useHttpSite = (url, site) => getConfig.mockResolvedValue({
+            owner: "owner",
+            repo: "repo",
+            sites: [{ name: "Health endpoint", url, check: "http", maxRetries: 1, ...site }],
+            assignees: [],
+            workflowSchedule: {},
+        });
+        const history = () => (0, fs_1.readFileSync)((0, path_1.join)(testCwd, "history", "health-endpoint.yml"), "utf8");
+        afterEach(() => new Promise((resolve) => {
+            if (!server?.listening)
+                return resolve();
+            server.close(() => resolve());
+        }));
+        it("is up when an anchored regex matches the body", async () => {
+            useHttpSite(await listen("ok"), { __dangerous__body_down_if_regex_missing: "^ok$" });
+            await update(true);
+            expect(history()).toContain("status: up");
+        }, 20000);
+        it("is down when the body does not match the anchored regex", async () => {
+            useHttpSite(await listen("not ok"), { __dangerous__body_down_if_regex_missing: "^ok$" });
+            await update(true);
+            expect(history()).toContain("status: down");
+        }, 20000);
     });
 });
 //# sourceMappingURL=update.spec.js.map
