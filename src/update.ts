@@ -206,6 +206,56 @@ function getUnfinishedGlobalpingTestResult(
   return { result: { httpCode: 0 }, responseTime: "0", status: "down" };
 }
 
+/**
+ * Resolve a host to an IP address of the family that the site is checked on
+ * https://github.com/upptime/upptime/discussions/888
+ */
+const resolveAddress = async (url: string, ipv6?: boolean) => {
+  if (isIP(url)) {
+    if (ipv6 && !isIPv6(url)) throw new Error("Site URL must be IPv6 for ipv6 check");
+    return url;
+  }
+  const address = (ipv6 ? await dns.promises.resolve6(url) : await dns.promises.resolve4(url))[0];
+  if (!isIP(address)) throw new Error("Site IP address could not be resolved");
+  return address;
+};
+
+/**
+ * Whether the runner cannot reach the port of a site, so that a failed check says nothing
+ * about the site. Runners can lose outbound access to a port: GitHub-hosted runners, for
+ * example, at times drop every connection to port 25, and each site on that port then looks
+ * down until a run lands on another runner.
+ * The port counts as blocked when the site's `controlUrl`, a host that accepts connections
+ * on the same port, cannot be reached either. A control host that does not resolve proves
+ * nothing, so the site is still recorded as down. `blockedPorts` caches the answer for the run.
+ */
+const isPortBlocked = async (
+  site: UpptimeConfig["sites"][number],
+  blockedPorts: Map<string, boolean>
+) => {
+  if (!site.controlUrl) return false;
+  const key = `${site.controlUrl}:${site.port}:${Boolean(site.ipv6)}`;
+  let blocked = blockedPorts.get(key);
+  if (blocked === undefined) {
+    blocked = false;
+    try {
+      const control = await ping({
+        address: await resolveAddress(replaceEnvironmentVariables(site.controlUrl), site.ipv6),
+        attempts: 3,
+        port: Number(replaceEnvironmentVariables(site.port ? String(site.port) : "")),
+      });
+      blocked = control.results.every((result) => result.err);
+    } catch (error) {
+      // Log only the error code: the message can contain a secret host
+      console.log("Could not check the control host", (error as NodeJS.ErrnoException).code);
+    }
+    blockedPorts.set(key, blocked);
+  }
+  if (blocked)
+    console.log("Ignoring inconclusive result: the control host is unreachable on this port too");
+  return blocked;
+};
+
 const stringifyGlobalpingErrorData = (data: unknown) => {
   if (typeof data === "string") return data;
   if (data === undefined || data === null) return "no details returned";
@@ -234,6 +284,7 @@ export const update = async (shouldCommit = false) => {
   const octokit = await getOctokit();
 
   let hasDelta = false;
+  const blockedPorts = new Map<string, boolean>();
 
   const _ongoingMaintenanceEvents = await retryTransientGitHubRequest(() =>
     octokit.issues.listForRepo({
@@ -484,17 +535,7 @@ export const update = async (shouldCommit = false) => {
         for (let attempt = 1; attempt <= maxRetries; attempt++) {
           try {
             let status: "up" | "down" | "degraded" = "up";
-            // https://github.com/upptime/upptime/discussions/888
-            const url = replaceEnvironmentVariables(site.url);
-            let address = url;
-            if (isIP(url)) {
-              if (site.ipv6 && !isIPv6(url)) throw new Error("Site URL must be IPv6 for ipv6 check");
-            } else {
-              if (site.ipv6) address = (await dns.promises.resolve6(url))[0];
-              else address = (await dns.promises.resolve4(url))[0];
-
-              if (!isIP(address)) throw new Error("Site IP address could not be resolved");
-            }
+            const address = await resolveAddress(replaceEnvironmentVariables(site.url), site.ipv6);
 
             const tcpResult = await ping({
               address,
@@ -543,6 +584,7 @@ export const update = async (shouldCommit = false) => {
             };
           } catch (error) {
             lastError = error;
+            if (await isPortBlocked(site, blockedPorts)) return null;
             if (attempt < maxRetries) {
               const delayMs = 1000 * Math.pow(2, attempt - 1);
               console.log(`tcp-ping attempt ${attempt}/${maxRetries} failed, retrying in ${delayMs}ms...`);
@@ -589,6 +631,7 @@ export const update = async (shouldCommit = false) => {
         } catch (error) {
           // Log only the error code: the message can contain a secret host or port
           console.log("ERROR tcp check could not connect", (error as NodeJS.ErrnoException).code);
+          if (await isPortBlocked(site, blockedPorts)) return null;
           return { result: { httpCode: 0 }, responseTime: (0).toFixed(0), status: "down" };
         }
       } else if (site.check === "ws") {

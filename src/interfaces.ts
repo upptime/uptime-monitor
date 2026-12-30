@@ -25,6 +25,8 @@ export interface UpptimeConfig {
     verbose?: boolean;
     ipv6?: boolean;
     location?: string;
+    /** Host that accepts connections on the same port; if it is unreachable too, a failed tcp-ping or tcp check is skipped */
+    controlUrl?: string;
     __dangerous__insecure?: boolean;
     __dangerous__disable_verify_peer?: boolean;
     __dangerous__disable_verify_host?: boolean;
