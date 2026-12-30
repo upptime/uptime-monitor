@@ -1,3 +1,24 @@
+## v1.46.6 (2026-12-30)
+
+[📝 Release notes](https://github.com/upptime/uptime-monitor/releases/tag/v1.46.6) · [💻 Compare](https://github.com/upptime/uptime-monitor/compare/v1.46.5...v1.46.6) · [🔖 Tag](https://github.com/upptime/uptime-monitor/tree/v1.46.6) · 🗄️ Archive ([zip](https://github.com/upptime/uptime-monitor/archive/v1.46.6.zip) · [tar.gz](https://github.com/upptime/uptime-monitor/archive/v1.46.6.tar.gz))
+
+### 🐛 Bug fixes
+
+- [`4f23092`](https://github.com/upptime/uptime-monitor/commit/4f23092)  Skip inconclusive Globalping results instead of recording downtime (#337)
+(Issues: [`#337`](https://github.com/upptime/uptime-monitor/issues/337))- [`38794f8`](https://github.com/upptime/uptime-monitor/commit/38794f8)  Evaluate body rules against the response body, not the HTTP headers (#340)
+(Issues: [`#340`](https://github.com/upptime/uptime-monitor/issues/340) [`#1193`](https://github.com/upptime/uptime-monitor/issues/1193))
+
+### 🔒 Security issues
+
+- [`5c8495c`](https://github.com/upptime/uptime-monitor/commit/5c8495c)  Bump follow-redirects to 1.16.2 (#341)
+(Issues: [`#341`](https://github.com/upptime/uptime-monitor/issues/341) [`#335`](https://github.com/upptime/uptime-monitor/issues/335))
+
+### ⬆️ Dependency updates
+
+- [`7b52371`](https://github.com/upptime/uptime-monitor/commit/7b52371)  Bump the npm_and_yarn group across 1 directory with 7 updates (#342)
+(Issues: [`#342`](https://github.com/upptime/uptime-monitor/issues/342))- [`1bd727f`](https://github.com/upptime/uptime-monitor/commit/1bd727f)  Bump the npm_and_yarn group across 1 directory with 2 updates (#343)
+(Issues: [`#343`](https://github.com/upptime/uptime-monitor/issues/343))
+
 ## v1.46.5 (2026-10-25)
 
 [📝 Release notes](https://github.com/upptime/uptime-monitor/releases/tag/v1.46.5) · [💻 Compare](https://github.com/upptime/uptime-monitor/compare/v1.46.4...v1.46.5) · [🔖 Tag](https://github.com/upptime/uptime-monitor/tree/v1.46.5) · 🗄️ Archive ([zip](https://github.com/upptime/uptime-monitor/archive/v1.46.5.zip) · [tar.gz](https://github.com/upptime/uptime-monitor/archive/v1.46.5.tar.gz))
