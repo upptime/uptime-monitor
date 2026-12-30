@@ -201,7 +201,7 @@ describe("Telegram notifications", () => {
       disable_web_page_preview: true,
       chat_id: "12345",
       text: "🟥 My_Site (https://example.com/?a=1&amp;b=2) is <b>down</b> : https://github.com/o/r/issues/1",
-    });
+    }, expect.objectContaining({ timeout: expect.any(Number) }));
   });
 
   it("escapes Telegram HTML while preserving converted bold segments", () => {
@@ -242,6 +242,44 @@ describe("Microsoft Teams notifications", () => {
           },
         },
       ],
+    }, expect.objectContaining({ timeout: expect.any(Number) }));
+  });
+});
+
+describe("request timeouts", () => {
+  it("passes a finite timeout to every HTTP notification provider", async () => {
+    const { axios, sendNotification } = loadNotifme({
+      NOTIFICATION_DISCORD_WEBHOOK_URL: "https://discord.example/hook",
+      NOTIFICATION_GOOGLE_CHAT_WEBHOOK_URL: "https://chat.example/hook",
+      NOTIFICATION_TELEGRAM: "true",
+      NOTIFICATION_TELEGRAM_BOT_KEY: "key",
+      NOTIFICATION_TELEGRAM_CHAT_ID: "1",
+      NOTIFICATION_LARK: "true",
+      NOTIFICATION_LARK_BOT_WEBHOOK: "https://lark.example/hook",
+      NOTIFICATION_TEAMS: "true",
+      NOTIFICATION_TEAMS_WEBHOOK_URL: "https://teams.example/hook",
+      NOTIFICATION_CUSTOM_WEBHOOK: "true",
+      NOTIFICATION_CUSTOM_WEBHOOK_URL: "https://custom.example/hook",
+      NOTIFICATION_GOTIFY: "true",
+      NOTIFICATION_GOTIFY_URL: "https://gotify.example",
+      NOTIFICATION_GOTIFY_TOKEN: "t",
+      NOTIFICATION_MASTODON: "true",
+      NOTIFICATION_MASTODON_INSTANCE_URL: "https://mastodon.example",
+      NOTIFICATION_MASTODON_API_KEY: "k",
+      NOTIFICATION_MISSKEY: "true",
+      NOTIFICATION_MISSKEY_INSTANCE_URL: "https://misskey.example",
+      NOTIFICATION_MISSKEY_API_KEY: "k",
+      NOTIFICATION_MISSKEY_CHAT: "true",
+      NOTIFICATION_MISSKEY_CHAT_USER_ID: "u",
+      NOTIFICATION_MISSKEY_NOTE: "true",
     });
+
+    await sendNotification("hello");
+
+    expect(axios.post).toHaveBeenCalledTimes(10);
+    for (const call of axios.post.mock.calls) {
+      expect(call[2]).toEqual(expect.objectContaining({ timeout: expect.any(Number) }));
+      expect(call[2].timeout).toBeGreaterThan(0);
+    }
   });
 });
