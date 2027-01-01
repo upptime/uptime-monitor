@@ -199,7 +199,7 @@ describe("workflow secrets", () => {
         ]),
       ].sort();
 
-      expect(UPPTIME_RUNTIME_SECRET_NAMES).toHaveLength(91);
+      expect(UPPTIME_RUNTIME_SECRET_NAMES).toHaveLength(94);
       expect([...UPPTIME_RUNTIME_SECRET_NAMES]).toEqual(expected);
     });
 
