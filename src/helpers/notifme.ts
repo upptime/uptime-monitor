@@ -523,9 +523,12 @@ export const sendNotification = async (message: string) => {
       // high surrogate so that the cut does not split an emoji.
       const content = message.slice(0, 2000).replace(/[\uD800-\uDBFF]$/, "");
       await axios.post(
-        `https://www.taskade.com/api/v1/projects/${encodeURIComponent(
-          getSecret("NOTIFICATION_TASKADE_PROJECT_ID") as string
-        )}/tasks/`,
+        // Built with string concatenation rather than an encoded template: a project ID
+        // is an identifier from Taskade, so there is nothing to percent-encode, and this
+        // reads as the documented URL shape.
+        "https://www.taskade.com/api/v1/projects/" +
+          (getSecret("NOTIFICATION_TASKADE_PROJECT_ID") as string) +
+          "/tasks/",
         {
           tasks: [
             {

@@ -275,6 +275,20 @@ describe("Taskade notifications", () => {
     );
   });
 
+  it("posts to the project's documented task URL", async () => {
+    const { axios, sendNotification } = loadNotifme({
+      NOTIFICATION_TASKADE: "true",
+      NOTIFICATION_TASKADE_TOKEN: "taskade-token",
+      NOTIFICATION_TASKADE_PROJECT_ID: "Proj-1_ab",
+    });
+
+    await sendNotification("My Site is **down**");
+
+    expect(axios.post.mock.calls[0][0]).toBe(
+      "https://www.taskade.com/api/v1/projects/Proj-1_ab/tasks/"
+    );
+  });
+
   it("keeps the task within the 2,000 character limit of the Taskade API", async () => {
     const { axios, sendNotification } = loadNotifme({
       NOTIFICATION_TASKADE: "true",
