@@ -59,4 +59,36 @@ describe("curl request helper", () => {
 
     expect(result.httpCode).toBe(200);
   });
+  const listenWithPlainBody = () =>
+    new Promise<string>((resolve) => {
+      server = createServer((_req, res) => {
+        res.writeHead(200, {
+          "X-Upptime-Test": "body-rule-header-sentinel",
+          "Content-Type": "text/plain",
+        });
+        res.end("ok");
+      });
+
+      server.listen(0, "127.0.0.1", () => {
+        const { port } = server?.address() as AddressInfo;
+        resolve(`http://127.0.0.1:${port}/health`);
+      });
+    });
+
+  it("returns the response body without the HTTP response headers", async () => {
+    const url = await listenWithPlainBody();
+
+    const result = await curl({
+      name: "Health endpoint",
+      url,
+      maxRetries: 1,
+      connectTimeout: 5,
+      requestTimeout: 1,
+    });
+
+    expect(result.httpCode).toBe(200);
+    // Body rules must see the body only: libcurl is asked for the headers too
+    // (CURLOPT_HEADER), and without splitting them off they would land here.
+    expect(result.data).toBe("ok");
+  });
 });
